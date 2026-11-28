@@ -36,6 +36,13 @@ const (
 	// verifyMaxTokens bounds one verification: a trace and a verdict, never
 	// a review. A role pinned lower keeps its own number.
 	verifyMaxTokens = 16384
+
+	// verifyRunawayRetries is the verifier's one bounded recovery. A runaway
+	// is sample-dependent: the same request answered on 16 of 20 calls in one
+	// measured run, and the review path already spends one re-ask with a
+	// reasoning allowance and a smaller cap. The verifier had none, so one
+	// runaway on one finding became COULD_NOT_EVALUATE for the whole run.
+	verifyRunawayRetries = 1
 )
 
 // VerifyInput is everything a verifier sees about one finding.
@@ -91,6 +98,21 @@ func (v *modelVerifier) Verify(in VerifyInput) (VerifierVerdict, string, error) 
 	}
 	r.applyStructuredOutput(&req, verdictSchema(), toolNameVerdict, toolVerdictDescription)
 	resp, err := r.completeWithRetry(r.runCtx, unitVerify, req, timeout)
+	if errors.Is(err, model.ErrRunaway) && verifyRunawayRetries > 0 && !reasoningPinnedByOperator(req.ReasoningEffort) {
+		// One differently shaped request: a reasoning allowance and a cap the
+		// provider must obey. The same request again is what produced the
+		// runaway, and a larger cap only gives the model more room to think.
+		recoverReq := req
+		recoverReq.ReasoningEffort = recoveryReasoningEffort
+		recoverReq.MaxOutputTokens = runawayRecoveryBudget(req.MaxOutputTokens)
+		r.logf("verify of %s/%s: the model never stopped on the %d-token budget; re-asking once with reasoning bounded at %q and %d tokens",
+			in.Path, in.Finding.ID, req.MaxOutputTokens, recoveryReasoningEffort, recoverReq.MaxOutputTokens)
+		resp, err = r.completeWithRetry(r.runCtx, unitVerify, recoverReq, timeout)
+		if errors.Is(err, model.ErrRunaway) {
+			err = fmt.Errorf("verifier answer budget spent again after a bounded recovery at %d tokens: %w", recoverReq.MaxOutputTokens, err)
+			r.logf("verify of %s/%s: %v", in.Path, in.Finding.ID, err)
+		}
+	}
 	if err != nil {
 		return VerifierError, "", err
 	}

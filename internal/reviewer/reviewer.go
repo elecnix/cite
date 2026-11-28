@@ -267,6 +267,17 @@ func runawayRecoveryBudget(cap int) int {
 	return recoveryMaxOutputTokens
 }
 
+// reasoningPinnedByOperator reports whether the caller chose a reasoning
+// allowance that a recovery must not override. The action's own default is the
+// string "none", not an empty value: treating that default as a choice skipped
+// every runaway recovery on a caller that never set the input, so one runaway
+// from a model that ignores "none" became COULD_NOT_EVALUATE. An explicit value
+// other than "none" is still never overridden.
+func reasoningPinnedByOperator(effort string) bool {
+	e := strings.TrimSpace(effort)
+	return e != "" && !strings.EqualFold(e, "none")
+}
+
 // Tool-calling structured output. A provider that ignores response_format
 // (Ollama Cloud does, silently) still honours a forced function call, so Cite
 // can ask the model to deliver the schema-shaped answer as the tool's
@@ -956,7 +967,7 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 		resp, err := r.completeWithRetry(ctx, unitReview, call, timeout)
 		boundNext = false
 		if err != nil {
-			if errors.Is(err, model.ErrRunaway) && req.ReasoningEffort == "" && runawayRetries > 0 {
+			if errors.Is(err, model.ErrRunaway) && !reasoningPinnedByOperator(req.ReasoningEffort) && runawayRetries > 0 {
 				// The model never stopped: it spent the whole output
 				// budget thinking and returned no answer. There is no
 				// finding to lose and no answer to be deterministic
@@ -1013,8 +1024,10 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 				// output cap, since the cap was never the constraint.
 				reason = "runaway_generation"
 				remedy := "this is a model that will not stop, not an output cap that is too small, so raising roles.review.max_output_tokens makes the runaway larger rather than smaller"
-				if req.ReasoningEffort != "" {
+				if reasoningPinnedByOperator(req.ReasoningEffort) {
 					remedy = fmt.Sprintf("your reasoning_effort=%q was already in force and Cite does not override it, so the only lever left is a reasoning_effort that lets the model answer sooner", req.ReasoningEffort)
+				} else if runawayRetries == 0 {
+					remedy = "the bounded recovery also returned no answer, so a reasoning_effort that lets this model terminate is the lever left"
 				}
 				err = fmt.Errorf("%w: the model returned no review text; the output budget it was given went to reasoning (%v)", err, remedy)
 			} else if errors.Is(err, model.ErrDeterministic) {
