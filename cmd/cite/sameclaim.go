@@ -22,6 +22,18 @@ import (
 // sameClaimMaxCalls bounds the claim-matching calls of one run.
 const sameClaimMaxCalls = 20
 
+// classifyMaxOutputTokens is the output budget of the one-shot classification
+// calls: claim matching and reply classification. Reasoning tokens are billed
+// against the same budget as the answer, and a reasoning model thinks before
+// it answers even a yes-or-no question: at the old 200-token budget every
+// claim-matching call on one pull request spent all 200 on reasoning, so the
+// matcher answered no and each finding posted as a duplicate thread. 8192 is
+// the budget the triage role and the runaway recovery use, and it is far more
+// than an answer that fits in a few dozen tokens needs. A model that thinks
+// past it still fails toward posting the finding, and the call is bounded
+// (sameClaimMaxCalls per run), so the cost of one runaway is bounded too.
+const classifyMaxOutputTokens = 8192
+
 func sameClaimPrompt(f model.ValidatedFinding, t *threadFinding) string {
 	var b strings.Builder
 	b.WriteString("Two automated comments on the same file of a pull request. ")
@@ -92,7 +104,7 @@ func newSameClaimMatcher(ctx context.Context, mc model.Client, threadData map[in
 		resp, err := mc.Complete(ctx, model.CompletionRequest{
 			System:          "You compare two automated code-review comments. You output JSON only.",
 			User:            sameClaimPrompt(f, tf),
-			MaxOutputTokens: 200,
+			MaxOutputTokens: classifyMaxOutputTokens,
 			Temperature:     0,
 		})
 		if err != nil {

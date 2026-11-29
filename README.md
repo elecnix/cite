@@ -55,6 +55,30 @@ token, which is rate-limited and meant for the first review before you have
 decided anything ([examples/zero-secret.yml](examples/zero-secret.yml)).
 Bring-your-own-key is the upgrade.
 
+### Reasoning models and the output budget
+
+A reasoning model thinks inside the same output budget its answer comes out of.
+Providers that bill reasoning tokens against `max_tokens` spend thinking and
+answering from one number, so a model that thinks for longer than the budget
+never reaches its answer. Cite reports that per file as `runaway generation`,
+and the gate concludes `COULD_NOT_EVALUATE` rather than pass a review that did
+not happen. The review budget starts at 131072 tokens. When a model needs
+more, set the `max_output_tokens` input:
+
+```yaml
+      - uses: elecnix/cite@<full-sha>
+        with:
+          max_output_tokens: 262144
+```
+
+An unset input keeps `roles.review.max_output_tokens` from
+`.github/cite.yml`, so a repository that states its own cap keeps it. Raising
+the budget gives a long answer room; it does not make a model that never stops
+stop. A model that spends every budget it is given on reasoning has to be
+bounded with `reasoning_effort`, or replaced for large inputs, and the
+[troubleshooting guide](docs/troubleshooting.md#the-model-never-stops-and-i-get-could_not_evaluate)
+walks through that case.
+
 Already have instruction files (`.github/copilot-instructions.md`,
 `AGENTS.md`, `*.instructions.md`)? Cite reads them from the base ref and tells
 you what it did with them.

@@ -45,11 +45,17 @@ const (
 	recordOutEnvVar     = "CITE_RECORD_OUT"
 	structuredOutEnvVar = "CITE_STRUCTURED_OUTPUT"
 	reasoningEffortEnv  = "CITE_REASONING_EFFORT"
+	maxOutputTokensEnv  = "CITE_MAX_OUTPUT_TOKENS"
 	requireParamsEnvVar = "CITE_REQUIRE_PARAMETERS"
 	verifyEnvVar        = "CITE_VERIFY"
 	relatedCodeEnvVar   = "CITE_RELATED_CODE"
 	debugEnvVar         = "CITE_DEBUG"
 )
+
+// maxOutputTokensKey is the configuration entry the max_output_tokens setting
+// writes, so a report of where each value came from names the same key whether
+// the operator wrote it in the file or passed it from the action.
+const maxOutputTokensKey = "roles.review.max_output_tokens"
 
 // defaultConfigPath is the repository file. It is read first, so it is the file
 // a later one overrides.
@@ -240,6 +246,7 @@ type operatorFlags struct {
 	recordOut        stringFlag
 	structuredOutput stringFlag
 	reasoningEffort  stringFlag
+	maxOutputTokens  stringFlag
 	requireParams    triBool
 
 	captureDir   stringFlag
@@ -268,6 +275,7 @@ func newOperatorFlags(fs *flag.FlagSet, groups flagGroup) *operatorFlags {
 	if groups&groupOutput != 0 {
 		o.structuredOutput.register(fs, "structured-output", "how the model returns schema-shaped JSON: response_format (default) or tools (defaults to $"+structuredOutEnvVar+")", structuredOutEnvVar)
 		o.reasoningEffort.register(fs, "reasoning-effort", "reasoning_effort sent to the provider; empty omits the field (defaults to $"+reasoningEffortEnv+")", reasoningEffortEnv)
+		o.maxOutputTokens.register(fs, "max-output-tokens", "output-token budget for each review call, reasoning included; empty keeps "+maxOutputTokensKey+" from the file, else the built-in "+fmt.Sprint(config.DefaultReviewMaxOutputTokens)+" (defaults to $"+maxOutputTokensEnv+")", maxOutputTokensEnv)
 		o.requireParams.strictTrue = true
 		o.requireParams.register(fs, "require-parameters", "send the router-only provider.require_parameters field, so a router refuses endpoints that drop the request parameters (defaults to $"+requireParamsEnvVar+")", requireParamsEnvVar)
 	}
@@ -304,10 +312,14 @@ type settings struct {
 	RecordOut        string
 	StructuredOutput string
 	ReasoningEffort  string
-	RequireParams    bool
-	Verify           bool
-	RelatedCode      bool
-	Debug            bool
+	// MaxOutputTokens is the flag-or-variable review budget. Empty means the
+	// configuration's own number applies, which is what keeps a repository's
+	// roles.review.max_output_tokens in force when the action input is unset.
+	MaxOutputTokens string
+	RequireParams   bool
+	Verify          bool
+	RelatedCode     bool
+	Debug           bool
 
 	// Config is the merged configuration. It is nil only for the zero settings a
 	// failed load produces, which review's check-run path carries as an error
@@ -362,6 +374,26 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	s.Sources["structured_output"] = src
 	s.ReasoningEffort, src = o.reasoningEffort.resolve(given, cfg.ReasoningEffort)
 	s.Sources["reasoning_effort"] = src
+	// The review budget is the one output cap an operator can set from the
+	// action. It writes the same entry roles.review.max_output_tokens names,
+	// so the cap, the derived review deadline and --effective all read one
+	// value whichever rung supplied it.
+	s.MaxOutputTokens, src = o.maxOutputTokens.resolve(given, "")
+	if s.MaxOutputTokens != "" {
+		n, nerr := strconv.Atoi(strings.TrimSpace(s.MaxOutputTokens))
+		if nerr != nil || n <= 0 {
+			return nil, fmt.Errorf("max_output_tokens (from %s): %q is not a positive whole number of tokens", src, s.MaxOutputTokens)
+		}
+		roles := make(map[model.Role]config.RoleSpec, len(cfg.Roles))
+		for role, spec := range cfg.Roles {
+			roles[role] = spec
+		}
+		spec := roles[model.RoleReview]
+		spec.MaxOutputTokens = n
+		roles[model.RoleReview] = spec
+		cfg.Roles = roles
+		s.Sources[maxOutputTokensKey] = src
+	}
 	// The file's require_parameters key reaches the reviewer as
 	// cfg.RequireParameters, which it ORs with this value: a repository that
 	// sets the key keeps it when the action passes its own default-off input.

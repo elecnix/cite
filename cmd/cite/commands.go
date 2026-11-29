@@ -154,6 +154,8 @@ func sourceValue(st *settings, key string) string {
 		return st.StructuredOutput
 	case "reasoning_effort":
 		return orUnset(st.ReasoningEffort)
+	case maxOutputTokensKey:
+		return orUnset(st.MaxOutputTokens)
 	case "require_parameters":
 		return fmt.Sprintf("%t", st.RequireParams)
 	case "capture_wire":
