@@ -77,6 +77,7 @@ the same way on a machine that has a configuration file.
 | `--record-out` | `CITE_RECORD_OUT` | `record_out` |
 | `--structured-output` | `CITE_STRUCTURED_OUTPUT` | `structured_output` |
 | `--reasoning-effort` | `CITE_REASONING_EFFORT` | `reasoning_effort` |
+| `--max-output-tokens` | `CITE_MAX_OUTPUT_TOKENS` | `roles.review.max_output_tokens` |
 | `--require-parameters` | `CITE_REQUIRE_PARAMETERS` | `require_parameters` |
 
 `fallback_model_ids` is not the `fallback` key. Both are lists of model ids to
@@ -335,6 +336,12 @@ requests and can stall long before the first byte: openrouter-hosted models
 routinely sit in queue for minutes. Since a deadline expiry is now terminal
 (see below), the patience is free: a slow-but-correct call finishes, and only
 a hung one is cut off.
+
+The Action's `max_output_tokens` input sets the first layer for `review` alone.
+It reaches Cite as `CITE_MAX_OUTPUT_TOKENS` and wins over the file, as
+`--max-output-tokens` does, so a workflow raises the budget without editing
+`.github/cite.yml`. An empty input leaves the file's value in force, and a
+value that is not a positive whole number stops the run before any model call.
 
 When a call does hit its deadline, the run does NOT retry it: the first
 attempt already burned its full wall-clock budget and the provider's tokens,

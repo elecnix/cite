@@ -323,6 +323,14 @@ For a model that runs long every time, pin a `reasoning_effort` in your
 `.github/cite.yml` or in the Action's `reasoning_effort` input. That bound
 then applies to every call, not only to the retry.
 
+**When the budget is the problem, not the model.** A run whose calls stop just
+short of an answer, every time on the same kind of file, is a run whose model
+needs more room rather than a bound. The built-in review budget is 131072
+tokens; the Action's `max_output_tokens` input raises it, and an unset input
+keeps `roles.review.max_output_tokens` from `.github/cite.yml`. Measure before
+you double it twice: a model that spends every budget it is given is the case
+above, and no input fixes it.
+
 ### My tool failures block the merge and I want them not to
 
 By default a `COULD_NOT_EVALUATE` check run concludes `failure`, so a

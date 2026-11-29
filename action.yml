@@ -104,6 +104,18 @@ inputs:
       tool properly.
     required: false
     default: 'response_format'
+  max_output_tokens:
+    description: >
+      Output-token budget for each review call, reasoning included. Leave it
+      empty to keep roles.review.max_output_tokens from .github/cite.yml,
+      which defaults to 131072. Set it when the model thinks past that budget
+      and Cite reports COULD_NOT_EVALUATE: providers that bill reasoning
+      tokens against max_tokens spend one budget on thinking and answering, so
+      a review whose budget goes to reasoning has no answer left. Raising the
+      budget gives the answer room; it does not make a model that never stops
+      stop, and a run that still runs out is the answer to that question.
+    required: false
+    default: ''
   reasoning_effort:
     description: >
       Value sent as the request's reasoning_effort field on every model call.
@@ -212,6 +224,7 @@ runs:
         CITE_TOOL_FAILURE_BLOCKS: ${{ inputs.tool_failure_blocks }}
         CITE_STRUCTURED_OUTPUT: ${{ inputs.structured_output }}
         CITE_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+        CITE_MAX_OUTPUT_TOKENS: ${{ inputs.max_output_tokens }}
         CITE_REQUIRE_PARAMETERS: ${{ inputs.require_parameters }}
         # Opt-in wire capture (default off). CITE_CAPTURE_WIRE is the switch
         # the input sets; the directory is exported in the script below.
