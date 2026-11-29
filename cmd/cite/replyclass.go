@@ -75,7 +75,7 @@ func classifyReply(ctx context.Context, mc model.Client, findingTitle, replyAuth
 	resp, err := mc.Complete(ctx, model.CompletionRequest{
 		System:          "You classify one human reply on an automated code-review comment. You output JSON only.",
 		User:            replyPrompt(findingTitle, replyAuthor, replyBody),
-		MaxOutputTokens: 200,
+		MaxOutputTokens: classifyMaxOutputTokens,
 		Temperature:     0,
 	})
 	if err != nil {
