@@ -46,26 +46,35 @@
 # (fenced blocks, single-quoted keys, stray bytes) — an endpoint dropping
 # response_format. require_parameters makes the router refuse such endpoints;
 # a clean routing error costs nothing, degraded output fails the file.
-# No `roles:` block, deliberately. There was a `roles.review.max_output_tokens`
-# pin at 65536, left over from PR #41 when the built-in default was 32768 — and
-# the default has since been raised to 131072, so the pin had quietly become a
-# ceiling *below* the repository's own default. That is where the dogfood
-# reviews of #133 and #152 died: internal/model/client.go produced 253 KB of
-# review text and internal/config/config.go produced 208 KB, both right at the
-# pin, both ending at finish_reason=length with the file recorded as never
-# evaluated. Raising the built-in default from 32768 to 131072 had already
-# fixed this exact failure for big scenario-style files; the pin then undid it
-# here. Removing the key restores the default rather than raising anything
-# further, and the deadline derives from the cap — 60s + tokens/128, so 18
-# minutes at 131072, against no workflow timeout to collide with.
+# `roles.review.max_output_tokens` is gone. The pin started at 65536, from
+# PR #41, when the built-in default was 32768, and the default has since been
+# raised to 131072. The pin had quietly become a ceiling *below* this
+# repository's own default. That is where the dogfood reviews of #133 and #152
+# died: internal/model/client.go produced 253 KB of review text and
+# internal/config/config.go produced 208 KB, both right at the pin, both ending
+# at finish_reason=length with the file recorded as never evaluated. Raising the
+# built-in default from 32768 to 131072 had already fixed this exact failure for
+# big scenario-style files. The pin then undid it here. Removing the key
+# restores the default rather than raising anything further, and the deadline
+# derives from the cap (60s + tokens/128, so 18 minutes at 131072) against no
+# workflow timeout to collide with.
 #
-# Timeouts were unpinned here for a separate reason. The explicit review: 600s /
-# triage: 120s pins predate the 15-minute defaults and terminal (never-retried)
+# `roles.review.concurrency` is set. This reviewer shares its model account with
+# the rest of the fleet, and 8 calls a wave saturated it when several runs
+# overlapped, so waves lost calls to a 429 and findings went unmatched. Two
+# bounds the calls one run makes at once, and it does not change what gets
+# reviewed.
+#
+# The review timeout is unpinned for a separate reason. The explicit review: 600s
+# / triage: 120s pins predate the 15-minute defaults and terminal (never-retried)
 # deadlines: once a deadline became terminal the pins stopped costing retries
-# and started costing whole files — a deepseek-v4-flash call that needed more
+# and started costing whole files, so a deepseek-v4-flash call that needed more
 # than the pin died with no second chance (dogfooding on the parallel-head-review
-# PR lost three files at 600s). The defaults now sit at 15 minutes for every
-# role, generous because a hung call is rare while a slow-but-correct one is
-# common, and an explicit roles.<role>.timeout still wins whenever this
+# PR lost three files at 600s). The defaults now sit at 15 minutes for roles
+# without a pin, generous because a hung call is rare while a slow-but-correct
+# one is common, and an explicit roles.<role>.timeout still wins whenever this
 # repository needs one again.
-require_parameters: true
+
+roles:
+  review:
+    concurrency: 2
