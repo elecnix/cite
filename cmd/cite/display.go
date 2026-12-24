@@ -4,9 +4,9 @@ package main
 // gateway can name its reviewer. What Cite posts then carries that name instead
 // of the model id, and no error text: an error from a provider or the network
 // can spell the id, the endpoint or an address in ways no list of values
-// covers, or cut one in half. The job log keeps the errors, with the ids and
-// endpoints masked. The run record, cost lookup and the calls themselves keep
-// the real id. With no name set, nothing here changes anything.
+// covers, or cut one in half. The job log keeps the errors, with the configured
+// ids and endpoints masked. The run record, cost lookup and the calls keep the
+// real id. With no name set, nothing here changes anything.
 
 import (
 	"fmt"
@@ -87,7 +87,8 @@ func maskJobLog(s *settings) {
 	}
 	escape := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 	for _, v := range privateValues(s) {
-		fmt.Printf("::add-mask::%s\n", escape.Replace(v))
+		// Stderr: the runner reads both streams, and stdout may be a report file.
+		fmt.Fprintf(os.Stderr, "::add-mask::%s\n", escape.Replace(v))
 	}
 }
 

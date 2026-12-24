@@ -64,7 +64,7 @@ func runReview(args []string) error {
 		// Fail closed and say why: substituting defaults would discard the
 		// whole roles block, including the timeouts an operator tuned.
 		cfgErr = fmt.Errorf("the configuration is invalid; refusing to fall back to defaults (the whole roles block, including explicit timeouts, would be silently discarded): %w", err)
-		// The display name and what the flags and variables name still hold.
+		// The display name and the ids of the flags and variables still apply.
 		st = op.unloaded(givenFlags(fs))
 	default:
 		return err

@@ -40,7 +40,7 @@ func applyModelSettings(t *testing.T, displayName string) string {
 	op := newOperatorFlags(fs, groupConfig|groupEndpoint)
 	var st *settings
 	var err error
-	out := captureStdout(t, func() { st, err = op.resolve(givenFlags(fs)) })
+	out := captureStderr(t, func() { st, err = op.resolve(givenFlags(fs)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +172,24 @@ func TestModelDisplayNameReplacesModelIDOnPublicSurfaces(t *testing.T) {
 	}
 }
 
+// A command that stops on an invalid configuration has masked the ids first.
+func TestModelDisplayNameMasksWhenTheConfigIsInvalid(t *testing.T) {
+	chdirTempWithFile(t, "bad.yml", "gate: nonsense\n")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("MODEL_ID", privateModel)
+	t.Setenv("CITE_MODEL_DISPLAY_NAME", "Team reviewer")
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	op := newOperatorFlags(fs, groupConfig|groupEndpoint)
+	if err := op.config.addArgument("bad.yml"); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	out := captureStderr(t, func() { _, err = op.resolve(nil) })
+	if err == nil || !strings.Contains(out, "::add-mask::"+privateModel+"\n") {
+		t.Errorf("err %v, output %q", err, out)
+	}
+}
+
 // The job log is covered by the runner's own masking.
 func TestModelDisplayNameMasksTheJobLog(t *testing.T) {
 	out := applyModelSettings(t, "Team reviewer")
@@ -189,7 +207,7 @@ func TestModelDisplayNameMasksConfiguredAndUnloadedIDs(t *testing.T) {
 	s := &settings{ModelDisplayName: "Team reviewer", Config: &config.Loaded{Config: config.Default()}}
 	s.Config.Config.Fallback = []string{privateFallback}
 	s.Config.Config.Roles = map[model.Role]config.RoleSpec{model.RoleContext: {Model: privateModel}}
-	out := captureStdout(t, func() { maskJobLog(s) })
+	out := captureStderr(t, func() { maskJobLog(s) })
 	for _, private := range []string{privateModel, privateFallback} {
 		if !strings.Contains(out, "::add-mask::"+private+"\n") {
 			t.Errorf("no mask for %q in:\n%s", private, out)
@@ -200,7 +218,7 @@ func TestModelDisplayNameMasksConfiguredAndUnloadedIDs(t *testing.T) {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	op := newOperatorFlags(fs, groupEndpoint)
 	var st *settings
-	out = captureStdout(t, func() { st = op.unloaded(nil) })
+	out = captureStderr(t, func() { st = op.unloaded(nil) })
 	if st.ModelDisplayName == "" || !strings.Contains(out, "::add-mask::"+privateModel+"\n") {
 		t.Errorf("unloaded settings: %+v, output %q", st, out)
 	}
@@ -218,7 +236,7 @@ func TestActionPassesModelDisplayName(t *testing.T) {
 
 // A repository that sets no display name sees no change.
 func TestNoModelDisplayNameChangesNothing(t *testing.T) {
-	if out := applyModelSettings(t, ""); out != "" {
+	if out := applyModelSettings(t, ""); strings.Contains(out, "::add-mask::") {
 		t.Errorf("unexpected output without a display name:\n%s", out)
 	}
 	rec := gatewayFailure(t, privateModel)

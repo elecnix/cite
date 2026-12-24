@@ -293,15 +293,16 @@ there.
 both: without the name, the comment shows the id even when it came from a secret.
 
 The real id stays in the run record, the forensics log and the wire capture.
-Anyone with read access to the repository can download these artifacts. Turn them off with `archive_run_record: false` and
-`archive_on_failure: false`, and leave `capture_wire` off. An id written in
-`.github/cite.yml` is as public as that file.
+Anyone with read access to the repository can download these artifacts. Turn
+them off with `archive_run_record: false` and `archive_on_failure: false`, and
+leave `capture_wire` off. An id written in `.github/cite.yml` is as public as
+that file.
 
-Review findings are model-written
-and Cite posts them as they are, their titles in the verdict too, so it does
-not rewrite a model that names itself. Nor does it rewrite a different model name that a provider puts in its
-own error text. A connection error there can also show an IP address, which Cite
-cannot mask ahead of time.
+Review findings are model-written and Cite posts them as they are, their titles
+in the verdict too, so it does not rewrite a model that names itself. The job log
+has limits of its own. Cite masks only the values of its own configuration, so a
+different model name in a provider's error text, or an IP address in a
+connection error, can show there.
 
 ## What Cite never has
 

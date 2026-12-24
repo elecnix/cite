@@ -345,6 +345,7 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	}
 	loaded, err := config.LoadFiles(paths)
 	if err != nil {
+		o.unloaded(given) // masks what the flags and variables name
 		return nil, err
 	}
 	s.Config = loaded
