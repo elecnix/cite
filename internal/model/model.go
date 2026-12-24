@@ -370,6 +370,7 @@ const (
 	DropAnchorInvalid                    DropReason = "anchor_invalid"
 	DropAnchorOutOfRange                 DropReason = "anchor_out_of_range"
 	DropAnchorNotAddedLine               DropReason = "anchor_not_added_line"
+	DropQuoteGone                        DropReason = "quote_gone_from_head"
 	DropClaimUnverified                  DropReason = "external_claim_unverified"
 	DropClaimRejectedType                DropReason = "external_claim_rejected_type"
 	DropCategoryNeverBlocksAndBelowNotes DropReason = "category_never_blocks_below_notes"

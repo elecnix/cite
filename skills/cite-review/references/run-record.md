@@ -90,7 +90,9 @@ A drop is a finding Cite removed, with the reason it went. Its absence from
 `reason` is one of:
 
 - Evidence rails: `evidence_mismatch`, `ambiguous_quote`, `anchor_invalid`,
-  `anchor_out_of_range`, `anchor_not_added_line`.
+  `anchor_out_of_range`, `anchor_not_added_line`. `quote_gone_from_head` is an
+  earlier run's finding whose quoted text the file no longer contains; Cite
+  reviews that file again.
 - Claim rails: `external_claim_unverified`, `external_claim_rejected_type`,
   `self_negating`, `absence_claim_on_partial_context`,
   `negative_claim_falsified`.

@@ -9,6 +9,7 @@ package githubclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,19 +87,56 @@ const demotedHeading = "Not anchored to a diff line"
 // list, demoting offenders into a labelled body section, and republishes
 // until something lands. It returns an error only if even a body-only
 // review is rejected.
-func (c *Client) CreateReview(ctx context.Context, prNum int, body string, comments []ReviewComment) error {
-	return c.publishReview(ctx, prNum, body, comments, nil)
+//
+// commitSHA is the head the review was computed from, and every request names
+// it. GitHub anchors a review without a commit at the newest head, so a push
+// that landed during the review would put the comments on text they do not
+// quote (issue #237). An older commit of the pull request is accepted. One that
+// a force push removed is refused, and then CreateReview returns
+// ErrReviewedCommitGone and posts nothing.
+func (c *Client) CreateReview(ctx context.Context, prNum int, commitSHA, body string, comments []ReviewComment) error {
+	return c.publishReview(ctx, prNum, commitSHA, body, comments, nil)
+}
+
+// ErrReviewedCommitGone reports a review whose commit left the pull request
+// while the review ran.
+var ErrReviewedCommitGone = errors.New("the reviewed commit is no longer part of the pull request")
+
+// checkCommitInPR tells the two causes of a 422 apart. GitHub answers it both
+// for a line outside the diff, which bisection solves, and for a commit outside
+// the pull request, where bisection would demote every comment for nothing. It
+// returns nil when the commit is the head or an ancestor of it.
+func (c *Client) checkCommitInPR(ctx context.Context, prNum int, commitSHA string) error {
+	pr, err := c.GetPR(ctx, prNum)
+	if err != nil {
+		return fmt.Errorf("review rejected, and the pull request's head could not be read: %w", err)
+	}
+	if pr.HeadSHA == commitSHA {
+		return nil
+	}
+	status, err := c.CompareStatus(ctx, commitSHA, pr.HeadSHA)
+	var apiErr *APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+		// GitHub no longer has the commit at all.
+	case err != nil:
+		return fmt.Errorf("review rejected, and the reviewed commit could not be compared with the head: %w", err)
+	case status == "ahead" || status == "identical":
+		return nil
+	}
+	return fmt.Errorf("%w: reviewed %.7s, the head is now %.7s", ErrReviewedCommitGone, commitSHA, pr.HeadSHA)
 }
 
 // publishReview carries the accumulated demoted lines through recursion.
-func (c *Client) publishReview(ctx context.Context, prNum int, body string, comments []ReviewComment, demoted []string) error {
+func (c *Client) publishReview(ctx context.Context, prNum int, commitSHA, body string, comments []ReviewComment, demoted []string) error {
 	fullBody := renderDemoted(body, demoted)
 	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d/reviews", c.owner, c.repo, prNum)
 
 	if len(comments) > 0 {
 		payload := map[string]any{
-			"body":  fullBody,
-			"event": reviewEvent,
+			"commit_id": commitSHA,
+			"body":      fullBody,
+			"event":     reviewEvent,
 			"comments": mapSlice(comments, func(cm ReviewComment) map[string]any {
 				m := map[string]any{
 					"path": cm.Path,
@@ -126,25 +164,36 @@ func (c *Client) publishReview(ctx context.Context, prNum int, body string, comm
 		// halving isolates it in log(len) rounds without dropping it.
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
+		if len(demoted) == 0 {
+			if err := c.checkCommitInPR(ctx, prNum, commitSHA); err != nil {
+				return err
+			}
+		}
 		mid := len(comments) / 2
 		if mid == 0 {
 			// A single comment was rejected: demote it and fall through to
 			// the body-only review rather than retrying the same request.
-			return c.publishReview(ctx, prNum, body, nil,
+			return c.publishReview(ctx, prNum, commitSHA, body, nil,
 				append(demoted, describeComments(comments)...))
 		}
 		demoted := append(demoted, describeComments(comments[:mid])...)
-		return c.publishReview(ctx, prNum, body, comments[mid:], demoted)
+		return c.publishReview(ctx, prNum, commitSHA, body, comments[mid:], demoted)
 	}
 
 	// Body-only review: the last resort. If even this fails there is
 	// nothing to publish and the caller must see the error.
-	payload := map[string]any{"body": fullBody, "event": reviewEvent}
+	payload := map[string]any{"commit_id": commitSHA, "body": fullBody, "event": reviewEvent}
 	resp, err := c.attempt(ctx, http.MethodPost, endpoint, nil, payload)
 	if err != nil {
 		return err
 	}
-	return finish(resp, nil)
+	rejected := finish(resp, nil)
+	if resp.StatusCode == http.StatusUnprocessableEntity && len(demoted) == 0 {
+		if err := c.checkCommitInPR(ctx, prNum, commitSHA); err != nil {
+			return err
+		}
+	}
+	return rejected
 }
 
 func sideOr(s string) string {
