@@ -79,6 +79,7 @@ the same way on a machine that has a configuration file.
 | `--reasoning-effort` | `CITE_REASONING_EFFORT` | `reasoning_effort` |
 | `--max-output-tokens` | `CITE_MAX_OUTPUT_TOKENS` | `roles.review.max_output_tokens` |
 | `--require-parameters` | `CITE_REQUIRE_PARAMETERS` | `require_parameters` |
+| `--model-display-name` | `CITE_MODEL_DISPLAY_NAME` | none |
 
 `fallback_model_ids` is not the `fallback` key. Both are lists of model ids to
 try after the primary, in that order, and they differ in the references they accept: an
@@ -95,6 +96,19 @@ before the flags existed. `CITE_REQUIRE_PARAMETERS` is the exception: only `1`,
 `require_parameters` key rather than replacing it, so a repository that requires
 the field keeps that requirement when the action passes its own default-off
 input.
+
+`--model-display-name`, which the action takes as `model_display_name`, is a name
+for a model whose id you do not want published. Cite posts the name in place of
+the model id in the pull request comment and the check run, and posts no error
+text there. A failure keeps its class, such as `model_error`, and the error stays
+in the job log.
+
+In GitHub Actions, Cite also asks the runner to mask, in the rest of the job log,
+each model id and endpoint that its flags, variables and loaded configuration
+name. Calls, cost lookup and the run record keep the real
+id. With no name set, nothing changes. See
+[security.md](security.md#keeping-a-model-id-private) for what the name does not
+cover.
 
 `--model-id` sets the id that the client sends. It is not the `model:` key: that
 key says which model a role resolves to for the capability table, while
@@ -592,7 +606,7 @@ still fail the step. A failed fetch is never treated as "no config".
 - No suppressions file in v1. A file that does not exist cannot rot; dismissals
   live in a ledger governed by the dispute protocol
   ([security.md](security.md#the-dispute-protocol)).
-- No new action input for the operator settings. The happy path runs without any
-  input. The action already has inputs for the ones that predate this page:
-  `model_id`, `model_base_url`, `model_api_key`, `fallback_model_ids` and
-  `capture_wire`. The rest are flags or variables.
+- No action input for every operator setting. The happy path runs without any
+  input, and [`action.yml`](../action.yml) lists the ones there are. In the
+  action, a setting without an input takes its variable, except the output
+  paths, which the action sets itself.

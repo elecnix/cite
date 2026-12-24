@@ -269,6 +269,41 @@ a one-line query. The bypass provides time, not amnesty: a scheduled `cite
 re-review` job re-reviews bypassed merge commits afterwards and files an issue
 per finding.
 
+## Keeping a model id private
+
+A private gateway's model id is not a credential, yet a public repository may
+not want to publish it. Pass the values as secrets and set a display name:
+
+```yaml
+- uses: elecnix/cite@<full-sha>
+  with:
+    model_base_url: ${{ secrets.MODEL_BASE_URL }}
+    model_id: ${{ secrets.MODEL_ID }}
+    fallback_model_ids: ${{ secrets.FALLBACK_MODEL_IDS }}
+    model_display_name: Team reviewer
+    model_api_key: ${{ secrets.MODEL_API_KEY }}
+```
+
+The secrets cover the job log. The runner prints a step's `with:` inputs before
+the action's first step runs, so no mask that Cite registers can reach that
+header. A value from a repository variable or written in the workflow appears
+there.
+
+`model_display_name` covers what Cite posts, which the runner never masks. Keep
+both: without the name, the comment shows the id even when it came from a secret.
+
+The real id stays in the run record, the forensics log and the wire capture.
+Anyone with read access to the repository can download these artifacts. Turn
+them off with `archive_run_record: false` and `archive_on_failure: false`, and
+leave `capture_wire` off. An id written in `.github/cite.yml` is as public as
+that file.
+
+Review findings are model-written and Cite posts them as they are, their titles
+in the verdict too, so it does not rewrite a model that names itself. The job log
+has limits of its own. Cite masks only the values of its own configuration, so a
+different model name in a provider's error text, or an IP address in a
+connection error, can show there.
+
 ## What Cite never has
 
 - No repository write access. It never pushes a commit or opens a pull request.

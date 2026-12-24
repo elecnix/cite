@@ -61,6 +61,17 @@ inputs:
       The config's fallback references follow them. Empty means no fallback.
     required: false
     default: ''
+  model_display_name:
+    description: >
+      Name posted in place of the model id in the pull request comment and the
+      check run, for a model id that should stay private. They then carry no
+      error text, and the job log masks the model ids and
+      endpoint. The log header that lists this
+      step's inputs is printed before that, so pass model_id,
+      fallback_model_ids and model_base_url from secrets too. Empty means the
+      model id is shown.
+    required: false
+    default: ''
   archive_on_failure:
     description: >
       Set to "true" (the default) to upload a forensics artifact when the
@@ -216,6 +227,7 @@ runs:
         MODEL_BASE_URL: ${{ inputs.model_base_url }}
         MODEL_ID: ${{ inputs.model_id }}
         CITE_FALLBACK_MODELS: ${{ inputs.fallback_model_ids }}
+        CITE_MODEL_DISPLAY_NAME: ${{ inputs.model_display_name }}
         GITHUB_TOKEN: ${{ github.token }}
         # The pull request number, from the authenticated event payload: the
         # same expression covers pull_request, pull_request_target and the

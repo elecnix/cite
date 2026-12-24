@@ -37,6 +37,7 @@ const (
 	modelBaseURLEnvVar   = "MODEL_BASE_URL"
 	modelAPIKeyEnvVar    = "MODEL_API_KEY"
 	fallbackModelsEnvVar = "CITE_FALLBACK_MODELS"
+	displayNameEnvVar    = "CITE_MODEL_DISPLAY_NAME"
 
 	captureWireEnvVar   = "CITE_CAPTURE_WIRE"
 	captureDirEnvVar    = "CITE_CAPTURE_DIR"
@@ -242,6 +243,7 @@ type operatorFlags struct {
 	modelBaseURL   stringFlag
 	modelAPIKey    stringFlag
 	fallbackModels stringFlag
+	displayName    stringFlag
 
 	recordOut        stringFlag
 	structuredOutput stringFlag
@@ -271,6 +273,7 @@ func newOperatorFlags(fs *flag.FlagSet, groups flagGroup) *operatorFlags {
 		o.modelAPIKey.secret = true
 		o.modelAPIKey.register(fs, "model-api-key", "a credential reference ($VAR or !command), or the key itself (defaults to $"+modelAPIKeyEnvVar+", never printed)", modelAPIKeyEnvVar)
 		o.fallbackModels.register(fs, "fallback-models", "comma-separated model ids at the same endpoint (defaults to $"+fallbackModelsEnvVar+")", fallbackModelsEnvVar)
+		o.displayName.register(fs, "model-display-name", "name posted in place of the model id, which the job log then masks (defaults to $"+displayNameEnvVar+")", displayNameEnvVar)
 	}
 	if groups&groupOutput != 0 {
 		o.structuredOutput.register(fs, "structured-output", "how the model returns schema-shaped JSON: response_format (default) or tools (defaults to $"+structuredOutEnvVar+")", structuredOutEnvVar)
@@ -304,6 +307,8 @@ type settings struct {
 	// FallbackModels is the flag-and-variable list: model ids at the primary
 	// endpoint, tried before the configuration's fallback chain.
 	FallbackModels string
+	// ModelDisplayName stands for the model on public surfaces (display.go).
+	ModelDisplayName string
 
 	CaptureWire      bool
 	CaptureDir       string
@@ -340,22 +345,17 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	}
 	loaded, err := config.LoadFiles(paths)
 	if err != nil {
+		o.unloaded(given) // masks what the flags and variables name
 		return nil, err
 	}
 	s.Config = loaded
 	s.Files = loaded.Read
-	for _, p := range loaded.Read {
-		logToStderr("config %s read", p)
-	}
-	for _, p := range loaded.Missing {
-		logToStderr("config %s not found", p)
-	}
-	for _, o := range loaded.Overrides {
-		logToStderr("config override: %s", o)
-	}
-	if len(loaded.Read) == 0 {
-		logToStderr("no configuration file found; using built-in defaults")
-	}
+	// On return, when every value is resolved: the masks go out before the
+	// first line that can name a model id.
+	defer func() {
+		maskJobLog(s)
+		logLoaded(loaded)
+	}()
 	cfg := loaded.Config
 
 	var src string
@@ -367,6 +367,9 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	s.Sources["model_api_key"] = src
 	s.FallbackModels, src = o.fallbackModels.resolve(given, strings.Join(cfg.FallbackModelIDs, ","))
 	s.Sources["fallback_model_ids"] = src
+	// "" because this setting has no config key.
+	s.ModelDisplayName, src = o.displayName.resolve(given, "")
+	s.Sources["model_display_name"] = src
 
 	s.RecordOut, src = o.recordOut.resolve(given, cfg.RecordOut)
 	s.Sources["record_out"] = src
@@ -438,6 +441,35 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	return s, nil
 }
 
+// logLoaded says which configuration files the run read.
+func logLoaded(loaded *config.Loaded) {
+	for _, p := range loaded.Read {
+		logToStderr("config %s read", p)
+	}
+	for _, p := range loaded.Missing {
+		logToStderr("config %s not found", p)
+	}
+	for _, o := range loaded.Overrides {
+		logToStderr("config override: %s", o)
+	}
+	if len(loaded.Read) == 0 {
+		logToStderr("no configuration file found; using built-in defaults")
+	}
+}
+
+// unloaded is the settings of a run whose configuration did not load: what the
+// flags and variables say about the model, so that stays private all the same.
+func (o *operatorFlags) unloaded(given map[string]bool) *settings {
+	s := &settings{}
+	s.ModelID, _ = o.modelID.resolve(given, "")
+	s.ModelBaseURL, _ = o.modelBaseURL.resolve(given, "")
+	s.FallbackModels, _ = o.fallbackModels.resolve(given, "")
+	// "" because this setting has no config key.
+	s.ModelDisplayName, _ = o.displayName.resolve(given, "")
+	maskJobLog(s)
+	return s
+}
+
 // cfg is the merged configuration, or nil when the load failed. Every reader
 // goes through here, so no site has to guess whether Config is set.
 func (s *settings) cfg() *config.Config {
@@ -447,9 +479,10 @@ func (s *settings) cfg() *config.Config {
 	return s.Config.Config
 }
 
-// apply installs the two settings that live in the model package for the life of
-// the process: the debug surface and the wire capture.
+// apply installs the settings that live for the life of the process: the
+// redaction of public surfaces, the debug surface and the wire capture.
 func (s *settings) apply() {
+	published = newRedaction(s)
 	model.SetDiagnostics(model.Diagnostics{Debug: s.Debug, TruncatedOut: s.TruncatedOut})
 	model.SetActiveCapture(model.CaptureFromSettings(model.CaptureSettings{
 		On:       s.CaptureWire,
