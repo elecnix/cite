@@ -19,6 +19,10 @@ import (
 // back, so it is an overflow and not a runaway.
 const truncatedMarker = "<truncated>"
 
+// rejectedMarker stands in for an endpoint that refuses the request outright,
+// as one that does not take reasoning_effort does.
+const rejectedMarker = "<rejected>"
+
 // sentCall is what one request asked the provider for.
 type sentCall struct {
 	budget      int
@@ -52,6 +56,9 @@ func reviewCallsAgainst(t *testing.T, setup func(*Options), bodies ...string) (*
 		switch body {
 		case runawayMarker:
 			body = runawayReview(req.MaxTokens)
+		case rejectedMarker:
+			http.Error(w, `{"error":{"message":"unsupported parameter: reasoning_effort"}}`, http.StatusBadRequest)
+			return
 		case truncatedMarker:
 			body = strings.Replace(completion(`{"schema_version":1,"path":"a.g`), `"stop"`, `"length"`, 1)
 		}
@@ -194,4 +201,60 @@ func TestFallbackChainKeepsTheFullBudgetForItsLastLeg(t *testing.T) {
 		{model.DefaultLegCap, "", 0},
 		{config.DefaultReviewMaxOutputTokens, "", 0},
 	})
+}
+
+// An endpoint that refuses the recovery's reasoning_effort must not keep the
+// full budget out of reach: a review that needs more than the first budget
+// goes out once more as configured, and no further recovery is tried.
+func TestRejectedRecoveryFallsBackToTheFullBudget(t *testing.T) {
+	want := []sentCall{
+		{firstReviewBudget, "", 0},
+		{recoveryMaxOutputTokens, recoveryReasoningEffort, 0},
+		{config.DefaultReviewMaxOutputTokens, "", 0},
+	}
+	t.Run("answers", func(t *testing.T) {
+		rec, calls, _ := reviewCallsAgainst(t, nil, runawayMarker, rejectedMarker, completion(reviewJSON2("a.go")))
+		wantOneReviewed(t, rec)
+		wantCalls(t, calls, want)
+	})
+	t.Run("runs away", func(t *testing.T) {
+		rec, calls, _ := reviewCallsAgainst(t, nil, runawayMarker, rejectedMarker, runawayMarker)
+		if got := rec.Files[0]; got.State != model.FileErrored || got.Reason != "runaway_generation" {
+			t.Fatalf("file = %q %q, want errored runaway_generation", got.State, got.Reason)
+		}
+		wantCalls(t, calls, want)
+	})
+}
+
+// A re-ask that already had the full cap counts: the last recovery must not pay
+// for the full cap a second time.
+func TestLastRecoveryKnowsALaterReaskHadTheFullCap(t *testing.T) {
+	for name, first := range map[string]string{
+		"unparseable first answer": completion("{not json"),
+		"first answer cut short":   truncatedMarker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, calls, _ := reviewCallsAgainst(t, nil, first, runawayMarker)
+			wantCalls(t, calls, []sentCall{
+				{firstReviewBudget, "", 0},
+				{config.DefaultReviewMaxOutputTokens, "", 0},
+				{recoveryMaxOutputTokens, recoveryReasoningEffort, 0},
+				{firstReviewBudget, recoveryReasoningEffort, lastRecoveryTemperature},
+			})
+		})
+	}
+}
+
+// The run record says which call was not made at the pinned temperature.
+func TestRunRecordShowsTheRecoveryTemperature(t *testing.T) {
+	rec, _, _ := reviewCallsAgainst(t, nil, runawayMarker, runawayMarker, completion(reviewJSON2("a.go")))
+	var got []float64
+	for _, c := range rec.Calls {
+		if c.Unit == unitReview {
+			got = append(got, c.Temperature)
+		}
+	}
+	if want := []float64{0, 0, lastRecoveryTemperature}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("recorded review temperatures = %v, want %v", got, want)
+	}
 }

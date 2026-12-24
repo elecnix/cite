@@ -425,6 +425,7 @@ func (r *Reviewer) recordCall(unit string, attempt int, start time.Time, dur tim
 		PrefixID:    prefixID,
 		PrefixBytes: prefixBytes,
 		PromptBytes: len(req.System) + len(req.User),
+		Temperature: req.Temperature,
 	}
 	switch {
 	case err != nil && errors.Is(err, model.ErrDeadline):
@@ -938,6 +939,9 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 	// that some attempt was given the role's whole cap.
 	var recovery *runawayRecovery
 	recoveries, fullCapTried := 0, false
+	// fullCapReask is the one plain re-ask at the role's cap that a smaller
+	// first budget owes the review.
+	fullCapReask := req.MaxOutputTokens < maxTokens
 	for {
 		req.History = history
 		call := req
@@ -955,11 +959,20 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 			// An answer cut off by a budget below the role's cap is not the
 			// terminal overflow: more room holds it.
 			cutShort := errors.Is(err, model.ErrOutputTruncated) && call.MaxOutputTokens < maxTokens
-			if cutShort && !recovering {
+			// An endpoint can refuse the recovery itself, such as one that
+			// does not take reasoning_effort. It would refuse the next one too.
+			rejected := recovering && errors.Is(err, model.ErrDeterministic) && !errors.Is(err, model.ErrOutputTruncated)
+			if fullCapReask && !fullCapTried && (rejected || cutShort && !recovering) {
+				fullCapReask = false
+				why := "the answer did not fit the first attempt's budget"
+				if rejected {
+					why = fmt.Sprintf("the provider rejected the recovery (%v)", err)
+					recoveries = maxRunawayRecoveries
+				}
 				spent++
 				r.noteReask()
-				r.logf("review of %s: the answer did not fit the first attempt's budget; re-asking with %s",
-					e.Path, budgetChange(call.MaxOutputTokens, maxTokens))
+				r.logf("review of %s: %s; re-asking as configured, with %s",
+					e.Path, why, budgetChange(call.MaxOutputTokens, maxTokens))
 				continue
 			}
 			if (errors.Is(err, model.ErrRunaway) || cutShort) && !reasoningPinnedByOperator(req.ReasoningEffort) {
@@ -1011,7 +1024,7 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 				// operator actually holds, and keep pointing away from the
 				// output cap, since the cap was never the constraint.
 				reason = "runaway_generation"
-				remedy := "the bounded recoveries also returned no answer, so a reasoning_effort that lets this model terminate is the lever left, and raising roles.review.max_output_tokens makes the runaway larger rather than smaller"
+				remedy := "the re-asks also returned no answer, so a reasoning_effort that lets this model terminate is the lever left, and raising roles.review.max_output_tokens makes the runaway larger rather than smaller"
 				if reasoningPinnedByOperator(req.ReasoningEffort) {
 					remedy = fmt.Sprintf("your reasoning_effort=%q was already in force and Cite does not override it, so the only lever left is a reasoning_effort that lets the model answer sooner", req.ReasoningEffort)
 				}

@@ -320,9 +320,11 @@ held to a fixed allowance:
    32768 tokens otherwise.
 
 A file that answers on the first recovery costs at most 40960 output tokens. A
-file that never answers costs at most 172032 at the built-in cap. An answer that
-the first attempt's budget cut in half is re-asked once at the full cap, with
-nothing else changed. Cite never asks for more than the budget that role resolved
+file that runs away on every attempt costs 172032 at the built-in cap, on one
+endpoint. If the first attempt's budget cuts an answer in half, or the provider
+rejects the first recovery, Cite re-asks once at the full cap with nothing else
+changed. An answer cut in half and then followed by runaways is the most
+expensive case, at 204800 tokens. Cite never asks for more than the budget that role resolved
 to, so a role pinned below 8192 keeps the operator's own number. A cap you set
 yourself applies from the first attempt, and so does the full cap when a
 `fallback` chain or a pinned `reasoning_effort` is in force.
@@ -332,7 +334,7 @@ it. If the last recovery also runs long, Cite records the file as errored (`runa
 `COULD_NOT_EVALUATE`, so a run never passes on a review that never happened.
 For a model that runs long every time, pin a `reasoning_effort` in your
 `.github/cite.yml` or in the Action's `reasoning_effort` input. That bound
-then applies to every call, and Cite spends no recovery on it.
+then applies to every call, and Cite then skips the recoveries.
 
 **When the budget is the problem, not the model.** A run whose calls stop just
 short of an answer, every time on the same kind of file, is a run whose model

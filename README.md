@@ -62,8 +62,8 @@ Providers that bill reasoning tokens against `max_tokens` spend thinking and
 answering from one number, so a model that thinks for longer than the budget
 never reaches its answer. Cite reports that per file as `runaway generation`,
 and the gate concludes `COULD_NOT_EVALUATE` rather than pass a review that did
-not happen. A review asks for 32768 tokens first, and for up to 131072 when the
-file needs them. When a model needs more, set the `max_output_tokens` input:
+not happen. A review's first call has a budget of 32768 tokens, and later calls
+have up to 131072 when the file needs them. When a model needs more, set the `max_output_tokens` input:
 
 ```yaml
       - uses: elecnix/cite@<full-sha>

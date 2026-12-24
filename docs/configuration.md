@@ -371,7 +371,8 @@ large briefing-style inputs truncated identically at the old default
 65536 on top of it, and a roughly 100 KB briefing file still ran out of room.
 131072 gives the worst case four times the room it needs.
 
-When nothing configures the cap, a review's first attempt asks for 32768 tokens,
+When nothing configures the cap, a review's first attempt asks for 32768 tokens
+(unless a `fallback` chain or a pinned `reasoning_effort` is in force),
 which was enough for about 95% of 123 measured reviews. Cite goes up to the full 131072 only for a
 file that needs it. An explicit cap, from any layer, applies from the first
 attempt.

@@ -21,6 +21,9 @@ const (
 	// attempts before it ran at the pinned 0, and issue #238 measured the same
 	// request running away twice in a row there. No other call uses it.
 	lastRecoveryTemperature = 0.5
+
+	// maxRunawayRecoveries bounds the recoveries one file may spend.
+	maxRunawayRecoveries = 2
 )
 
 // runawayRecovery is one re-ask of a review whose model never answered. It
@@ -46,17 +49,17 @@ func (s runawayRecovery) apply(req model.CompletionRequest) model.CompletionRequ
 // had the full cap yet, that room is the full cap. When one has, and spent it
 // all, paying for it again buys nothing.
 func nextRunawayRecovery(spent, limit int, fullCapTried bool) (runawayRecovery, bool) {
-	switch spent {
-	case 0:
-		return runawayRecovery{budget: runawayRecoveryBudget(limit), temperature: pinnedTemperature}, true
-	case 1:
-		budget := limit
-		if fullCapTried {
-			budget = min(limit, firstReviewBudget)
-		}
-		return runawayRecovery{budget: budget, temperature: lastRecoveryTemperature}, true
+	if spent >= maxRunawayRecoveries {
+		return runawayRecovery{}, false
 	}
-	return runawayRecovery{}, false
+	if spent == 0 {
+		return runawayRecovery{budget: runawayRecoveryBudget(limit), temperature: pinnedTemperature}, true
+	}
+	budget := limit
+	if fullCapTried {
+		budget = min(limit, firstReviewBudget)
+	}
+	return runawayRecovery{budget: budget, temperature: lastRecoveryTemperature}, true
 }
 
 // firstAttemptBudget is the output budget of a review's first call. A cap
