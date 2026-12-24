@@ -127,8 +127,8 @@ func TestRunawayRecoveryIsBoundedAndFailsClosed(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	calls, _ := p.snapshot()
-	if len(calls) != 3 {
-		t.Fatalf("provider calls = %d (%v), want exactly 3: triage, runaway, ONE bounded recovery",
+	if len(calls) != 4 {
+		t.Fatalf("provider calls = %d (%v), want exactly 4: triage, runaway, TWO bounded recoveries",
 			len(calls), calls)
 	}
 	if rec.Files[0].State != model.FileErrored {

@@ -309,19 +309,30 @@ On one measured request, doubling the cap from 12288 to 24576 grew the trace
 from 96 KB to 186 KB. Both runs ended with an empty answer.
 
 Cite handles this differently from a real overflow, because the failure does not
-repeat. The file's review gets **one** retry, with reasoning held to a fixed
-allowance and the output budget cut to 8192 tokens. Cite cuts that budget so
-the retry differs from the request that failed: a runaway's reasoning length
-tracks the budget it is handed rather than the size of the task, so re-sending
-the same cap reproduces the failure at full length. Cite never asks for more
-than the budget that role resolved to, so a role pinned below 8192 keeps the
-operator's own number. Setting `reasoning_effort` yourself keeps your value,
-since Cite never overrides it. If that retry also runs long, Cite records the
-file as errored (`runaway_generation`) and the gate concludes
+always repeat. Unless you configured a cap, the first attempt gets 32768 output
+tokens. The file's review then gets up to two recoveries, both with reasoning
+held to a fixed allowance:
+
+1. The first has at most 8192 output tokens, because a runaway's reasoning length
+   tracks the budget it is handed rather than the size of the task.
+2. The second runs at temperature 0.5, so that it is not the same request a third
+   time. It gets the role's full cap if no attempt has had it yet, and at most
+   32768 tokens otherwise.
+
+A file that answers on the first recovery costs at most 40960 output tokens. A
+file that never answers costs at most 172032 at the built-in cap. An answer that
+the first attempt's budget cut in half is re-asked once at the full cap, with
+nothing else changed. Cite never asks for more than the budget that role resolved
+to, so a role pinned below 8192 keeps the operator's own number. A cap you set
+yourself applies from the first attempt, and so does the full cap when a
+`fallback` chain or a pinned `reasoning_effort` is in force.
+
+Setting `reasoning_effort` yourself keeps your value, since Cite never overrides
+it. If the last recovery also runs long, Cite records the file as errored (`runaway_generation`) and the gate concludes
 `COULD_NOT_EVALUATE`, so a run never passes on a review that never happened.
 For a model that runs long every time, pin a `reasoning_effort` in your
 `.github/cite.yml` or in the Action's `reasoning_effort` input. That bound
-then applies to every call, not only to the retry.
+then applies to every call, and Cite spends no recovery on it.
 
 **When the budget is the problem, not the model.** A run whose calls stop just
 short of an answer, every time on the same kind of file, is a run whose model

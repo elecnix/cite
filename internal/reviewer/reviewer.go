@@ -201,26 +201,16 @@ const (
 	defaultPerFileParseRetries    = 2
 	defaultPerFileDeadlineRetries = 1
 
-	// defaultPerFileRunawayRetries is the bounded recovery for a model that
-	// never stopped. One, not more: the failure depends on how long the model
-	// thinks on a given attempt, so a second identical roll buys another coin
-	// flip rather than convergence. The recovery spends a call only when it can
-	// differ from the attempt that failed, which means it goes out with the
-	// allowance below; an operator who has already pinned a reasoning_effort
-	// leaves nothing for Cite to add, so that case goes terminal here rather
-	// than paying a full-budget call to repeat a request byte for byte.
-	defaultPerFileRunawayRetries = 1
-
-	// recoveryReasoningEffort holds the recovery attempt's thinking to a
-	// fixed allowance. It reaches exactly one call, through boundNext, and
-	// never touches the request the loop reuses. Cite never overrides an
+	// recoveryReasoningEffort holds a recovery attempt's thinking to a fixed
+	// allowance. It reaches the recovery calls only, and never touches the
+	// request the loop reuses. Cite never overrides an
 	// explicit operator value, which is why the recovery is skipped rather
 	// than forced when one is set. Measured on the failing request at the
 	// same 12288 cap: unbounded reasoning finished on 1 attempt in 4, bounded
 	// on 2 in 2.
 	recoveryReasoningEffort = "low"
 
-	// recoveryMaxOutputTokens is the budget the recovery asks for. The
+	// recoveryMaxOutputTokens is the budget the first recovery asks for. The
 	// recovery existed to be a request that could differ from the attempt
 	// that failed, and until this was added it did not: reasoning_effort went
 	// out and max_tokens came back at the operator's own cap, so the single
@@ -248,7 +238,7 @@ const (
 	recoveryMaxOutputTokens = 8192
 )
 
-// runawayRecoveryBudget is the output budget the runaway recovery asks for:
+// runawayRecoveryBudget is the output budget the first runaway recovery asks for:
 // recoveryMaxOutputTokens, never above the cap the file's own role resolved
 // to. A role pinned below the bound keeps the operator's number, because the
 // bound exists to make the recovery a different request and a cap smaller
@@ -571,7 +561,7 @@ func (r *Reviewer) completeWithRetry(ctx context.Context, unit string, req model
 			// terminal either -- measurement puts it at 2 attempts in 4 on one
 			// identical request, so the premise behind ErrDeterministic does
 			// not hold. Hand it back unretried for the per-file review caller
-			// to recover once, with reasoning bounded.
+			// to recover, with reasoning bounded.
 			return nil, err
 		}
 		if errors.Is(err, model.ErrDeadline) {
@@ -920,7 +910,7 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 	req := model.CompletionRequest{
 		System:            systemPrompt(), // segment A: stable across runs and repos
 		User:              r.segB + cacheBreakpoint + payload,
-		MaxOutputTokens:   maxTokens, // bounded by an output-token cap, never an inactivity timeout (§7)
+		MaxOutputTokens:   r.firstAttemptBudget(maxTokens), // bounded by an output-token cap, never an inactivity timeout (§7)
 		Temperature:       pinnedTemperature,
 		RequireParameters: requireParameters(r.o.Cfg) || r.o.RequireParameters,
 		ReasoningEffort:   r.o.ReasoningEffort,
@@ -936,71 +926,69 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 	// a terminal outcome can name the budget it burned.
 	parseRetries := defaultPerFileParseRetries
 	deadlineRetries := defaultPerFileDeadlineRetries
-	runawayRetries := defaultPerFileRunawayRetries
 	spent := 0
 	// toolsMode carries a follow-up conversation: a rejected tool call is
 	// answered with the call, the error and a request to call it properly.
 	// response_format mode keeps its historical same-request re-ask.
 	toolsMode := r.structuredOutputMode() == model.StructuredOutputTools
 	var history []model.Message
-	// boundNext is consumed by the very next call and never touches req, so
-	// the recovery's reasoning allowance cannot ride along on a later re-ask
-	// the operator never bounded.
-	boundNext := false
-	// recoveryBudget is resolved once and read by both the recovery call and
-	// the log line that announces it. Computing it at each of those two sites
-	// makes the forensics an operator reads a second, independent derivation
-	// of what the provider was asked for, and the two can drift the moment
-	// either expression changes. req.MaxOutputTokens is fixed when req is
-	// built and is never reassigned in this loop, so resolving the budget
-	// before the loop yields the same value the loop would reach on every
-	// iteration, including the first.
-	recoveryBudget := runawayRecoveryBudget(req.MaxOutputTokens)
+	// recovery, when set, shapes the very next call and never touches req, so
+	// its limits cannot ride along on a later re-ask the operator never
+	// bounded. recoveries counts the ones spent, and fullCapTried records
+	// that some attempt was given the role's whole cap.
+	var recovery *runawayRecovery
+	recoveries, fullCapTried := 0, false
 	for {
 		req.History = history
 		call := req
-		if boundNext {
-			call.ReasoningEffort = recoveryReasoningEffort
-			call.MaxOutputTokens = recoveryBudget
+		recovering := recovery != nil
+		if recovering {
+			call = recovery.apply(req)
+			recovery = nil
 		}
-		boundNext = false
+		fullCapTried = fullCapTried || call.MaxOutputTokens >= maxTokens
+		// Only the first attempt runs on the smaller first budget. Every
+		// later re-ask goes out at the cap the role resolved to.
+		req.MaxOutputTokens = maxTokens
 		resp, err := r.completeWithRetry(ctx, unitReview, call, timeout)
-		boundNext = false
 		if err != nil {
-			if errors.Is(err, model.ErrRunaway) && !reasoningPinnedByOperator(req.ReasoningEffort) && runawayRetries > 0 {
+			// An answer cut off by a budget below the role's cap is not the
+			// terminal overflow: more room holds it.
+			cutShort := errors.Is(err, model.ErrOutputTruncated) && call.MaxOutputTokens < maxTokens
+			if cutShort && !recovering {
+				spent++
+				r.noteReask()
+				r.logf("review of %s: the answer did not fit the first attempt's budget; re-asking with %s",
+					e.Path, budgetChange(call.MaxOutputTokens, maxTokens))
+				continue
+			}
+			if (errors.Is(err, model.ErrRunaway) || cutShort) && !reasoningPinnedByOperator(req.ReasoningEffort) {
 				// The model never stopped: it spent the whole output
 				// budget thinking and returned no answer. There is no
 				// finding to lose and no answer to be deterministic
 				// about, so this is recoverable where a capacity overflow
-				// is not. One attempt from this file's own budget, never
-				// the run-global one, so one pathological file cannot
+				// is not. The attempts come from this file's own budget,
+				// never the run-global one, so one pathological file cannot
 				// starve coverage for the rest.
 				//
-				// The retry carries an explicit reasoning allowance and a
-				// smaller output budget, because those are the only two
-				// things that make it a different request from the one that
-				// just failed. Reasoning alone was not enough: measured, a
-				// runaway spends the budget it is given, so re-sending the
-				// operator's own cap reproduced the failure at full size.
-				// Both are applied to that one call through boundNext and
-				// never to req itself, so no later re-ask in this loop
-				// inherits a limit the operator never set.
-				runawayRetries--
-				spent++
-				r.noteReask()
-				boundNext = true
-				// The clause has to match what the call actually does. A role
-				// pinned at or below the bound keeps its own cap, so there is
-				// no cut, and "cut from 4096 to 4096 tokens" would be a
-				// forensics line describing a change that did not happen.
-				budget := fmt.Sprintf("the output budget held at %d tokens", recoveryBudget)
-				if recoveryBudget < req.MaxOutputTokens {
-					budget = fmt.Sprintf("the output budget cut from %d to %d tokens",
-						req.MaxOutputTokens, recoveryBudget)
+				// Each recovery has to be a different request from the one
+				// that just failed: measured, a runaway spends the budget it
+				// is given, so re-sending it reproduces the failure at full
+				// size. A recovery whose answer was cut short has stopped
+				// running away, and the next one has more room for it.
+				if next, ok := nextRunawayRecovery(recoveries, maxTokens, fullCapTried); ok {
+					recoveries++
+					spent++
+					r.noteReask()
+					recovery = &next
+					what := "the model never stopped (it spent the output budget thinking and wrote no answer)"
+					if cutShort {
+						what = "the recovery's answer did not fit its budget"
+					}
+					r.logf("review of %s: %s; recovery %d re-asks with reasoning bounded at %q, temperature %.1f and %s, because the same request again would only repeat the failure",
+						e.Path, what, recoveries, recoveryReasoningEffort, next.temperature, budgetChange(call.MaxOutputTokens, next.budget))
+					continue
 				}
-				r.logf("review of %s: the model never stopped (it spent the output budget thinking and wrote no answer); re-asking once with reasoning bounded at %q and %s, %d left, because handing the model the same budget again would only produce a larger runaway",
-					e.Path, recoveryReasoningEffort, budget, runawayRetries)
-				continue
 			}
 			if errors.Is(err, model.ErrDeadline) && deadlineRetries > 0 {
 				// Issue #73: one fresh-budget re-ask for a deadline expiry —
@@ -1017,17 +1005,15 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 			}
 			reason := "model_error"
 			if errors.Is(err, model.ErrRunaway) {
-				// No recovery was spent, because a recovery is only worth a
-				// call when it bounds reasoning and an explicit operator
+				// Either every recovery is spent, or none was, because a
+				// recovery bounds reasoning and an explicit operator
 				// reasoning_effort is never overridden. Name the knob the
 				// operator actually holds, and keep pointing away from the
 				// output cap, since the cap was never the constraint.
 				reason = "runaway_generation"
-				remedy := "this is a model that will not stop, not an output cap that is too small, so raising roles.review.max_output_tokens makes the runaway larger rather than smaller"
+				remedy := "the bounded recoveries also returned no answer, so a reasoning_effort that lets this model terminate is the lever left, and raising roles.review.max_output_tokens makes the runaway larger rather than smaller"
 				if reasoningPinnedByOperator(req.ReasoningEffort) {
 					remedy = fmt.Sprintf("your reasoning_effort=%q was already in force and Cite does not override it, so the only lever left is a reasoning_effort that lets the model answer sooner", req.ReasoningEffort)
-				} else if runawayRetries == 0 {
-					remedy = "the bounded recovery also returned no answer, so a reasoning_effort that lets this model terminate is the lever left"
 				}
 				err = fmt.Errorf("%w: the model returned no review text; the output budget it was given went to reasoning (%v)", err, remedy)
 			} else if errors.Is(err, model.ErrDeterministic) {
