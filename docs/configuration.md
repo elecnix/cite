@@ -607,5 +607,6 @@ still fail the step. A failed fetch is never treated as "no config".
   live in a ledger governed by the dispute protocol
   ([security.md](security.md#the-dispute-protocol)).
 - No action input for every operator setting. The happy path runs without any
-  input, and [`action.yml`](../action.yml) lists the ones there are. A setting
-  without an input takes its flag or variable.
+  input, and [`action.yml`](../action.yml) lists the ones there are. In the
+  action, a setting without an input takes its variable, except the output
+  paths, which the action sets itself.
