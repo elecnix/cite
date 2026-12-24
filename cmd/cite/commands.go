@@ -146,6 +146,8 @@ func sourceValue(st *settings, key string) string {
 		return "[literal, masked]"
 	case "fallback_model_ids":
 		return "[" + strings.Join(st.fallbackModelIDs(), ", ") + "]"
+	case "model_display_name":
+		return orUnset(st.ModelDisplayName)
 	case "config":
 		return "[" + strings.Join(st.Files, ", ") + "]"
 	case "record_out":

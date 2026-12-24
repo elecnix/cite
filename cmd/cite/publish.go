@@ -327,8 +327,9 @@ func writeSticky(ctx context.Context, c *githubclient.Client, prNum int, marker 
 	var sb strings.Builder
 	sb.WriteString(marker + "\n")
 	fmt.Fprintf(&sb, "<!-- cite-state=%s -->\n", base64.StdEncoding.EncodeToString(raw))
-	sb.WriteString(stickyHeaderLine(rec, prNum, len(ledger.Entries)))
-	sb.WriteString(stickyVisibleBody(rec))
+	shown := published.record(rec)
+	sb.WriteString(stickyHeaderLine(shown, prNum, len(ledger.Entries)))
+	sb.WriteString(stickyVisibleBody(shown))
 	if err := c.UpsertIssueComment(ctx, prNum, marker, sb.String()); err != nil {
 		logToStderr("warning: sticky comment write failed: %v", err)
 	}

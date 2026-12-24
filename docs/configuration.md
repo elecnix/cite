@@ -79,6 +79,7 @@ the same way on a machine that has a configuration file.
 | `--reasoning-effort` | `CITE_REASONING_EFFORT` | `reasoning_effort` |
 | `--max-output-tokens` | `CITE_MAX_OUTPUT_TOKENS` | `roles.review.max_output_tokens` |
 | `--require-parameters` | `CITE_REQUIRE_PARAMETERS` | `require_parameters` |
+| `--model-display-name` | `CITE_MODEL_DISPLAY_NAME` | none |
 
 `fallback_model_ids` is not the `fallback` key. Both are lists of model ids to
 try after the primary, in that order, and they differ in the references they accept: an
@@ -95,6 +96,18 @@ before the flags existed. `CITE_REQUIRE_PARAMETERS` is the exception: only `1`,
 `require_parameters` key rather than replacing it, so a repository that requires
 the field keeps that requirement when the action passes its own default-off
 input.
+
+`--model-display-name`, which the action takes as `model_display_name`, is a name
+for a model whose id you do not want published. Cite posts the name in place of the
+model id in the pull request comment and the check run. In posted errors it
+writes `the model endpoint` in place of an endpoint address.
+
+In
+GitHub Actions it also asks the runner to mask every model id and endpoint in the
+rest of the job log. Calls, cost lookup and the run record keep the real id. With
+no name set, nothing changes. See
+[security.md](security.md#keeping-a-model-id-private) for what the name does not
+cover.
 
 `--model-id` sets the id that the client sends. It is not the `model:` key: that
 key says which model a role resolves to for the capability table, while

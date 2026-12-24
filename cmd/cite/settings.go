@@ -37,6 +37,7 @@ const (
 	modelBaseURLEnvVar   = "MODEL_BASE_URL"
 	modelAPIKeyEnvVar    = "MODEL_API_KEY"
 	fallbackModelsEnvVar = "CITE_FALLBACK_MODELS"
+	displayNameEnvVar    = "CITE_MODEL_DISPLAY_NAME"
 
 	captureWireEnvVar   = "CITE_CAPTURE_WIRE"
 	captureDirEnvVar    = "CITE_CAPTURE_DIR"
@@ -242,6 +243,7 @@ type operatorFlags struct {
 	modelBaseURL   stringFlag
 	modelAPIKey    stringFlag
 	fallbackModels stringFlag
+	displayName    stringFlag
 
 	recordOut        stringFlag
 	structuredOutput stringFlag
@@ -271,6 +273,7 @@ func newOperatorFlags(fs *flag.FlagSet, groups flagGroup) *operatorFlags {
 		o.modelAPIKey.secret = true
 		o.modelAPIKey.register(fs, "model-api-key", "a credential reference ($VAR or !command), or the key itself (defaults to $"+modelAPIKeyEnvVar+", never printed)", modelAPIKeyEnvVar)
 		o.fallbackModels.register(fs, "fallback-models", "comma-separated model ids at the same endpoint (defaults to $"+fallbackModelsEnvVar+")", fallbackModelsEnvVar)
+		o.displayName.register(fs, "model-display-name", "name posted in place of the model id, which the job log then masks (defaults to $"+displayNameEnvVar+")", displayNameEnvVar)
 	}
 	if groups&groupOutput != 0 {
 		o.structuredOutput.register(fs, "structured-output", "how the model returns schema-shaped JSON: response_format (default) or tools (defaults to $"+structuredOutEnvVar+")", structuredOutEnvVar)
@@ -304,6 +307,8 @@ type settings struct {
 	// FallbackModels is the flag-and-variable list: model ids at the primary
 	// endpoint, tried before the configuration's fallback chain.
 	FallbackModels string
+	// ModelDisplayName stands for the model on public surfaces (display.go).
+	ModelDisplayName string
 
 	CaptureWire      bool
 	CaptureDir       string
@@ -367,6 +372,8 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	s.Sources["model_api_key"] = src
 	s.FallbackModels, src = o.fallbackModels.resolve(given, strings.Join(cfg.FallbackModelIDs, ","))
 	s.Sources["fallback_model_ids"] = src
+	s.ModelDisplayName, src = o.displayName.resolve(given, "")
+	s.Sources["model_display_name"] = src
 
 	s.RecordOut, src = o.recordOut.resolve(given, cfg.RecordOut)
 	s.Sources["record_out"] = src
@@ -447,9 +454,12 @@ func (s *settings) cfg() *config.Config {
 	return s.Config.Config
 }
 
-// apply installs the two settings that live in the model package for the life of
-// the process: the debug surface and the wire capture.
+// apply installs the settings that live for the life of the process: the
+// redaction of public surfaces, the debug surface and the wire capture. It runs
+// before anything prints a model id.
 func (s *settings) apply() {
+	published = newRedaction(s)
+	published.maskJobLog()
 	model.SetDiagnostics(model.Diagnostics{Debug: s.Debug, TruncatedOut: s.TruncatedOut})
 	model.SetActiveCapture(model.CaptureFromSettings(model.CaptureSettings{
 		On:       s.CaptureWire,

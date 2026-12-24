@@ -428,7 +428,7 @@ func reviewLocal(diffPath, descPath string, st *settings, structuredOutput model
 	}
 	printRecord(rec)
 	fmt.Printf("\n%s — %s\n", verdict, reason)
-	fmt.Println(gate.CheckRunPayload(rec, verdict, reason))
+	fmt.Println(checkRunPayload(rec, verdict, reason))
 	if verdict == model.VerdictPass {
 		return nil
 	}
@@ -523,7 +523,7 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 	cfg := st.cfg()
 	if disabled {
 		v, reason := gate.DecideDisabled(cfg)
-		title, summary := gate.CheckRunPayload(&model.RunRecord{Samples: 0}, v, reason)
+		title, summary := checkRunPayload(&model.RunRecord{Samples: 0}, v, reason)
 		fmt.Printf("%s — %s\n%s\n%s\n", v, reason, title, summary)
 		if !dryRun && checkID != 0 {
 			if err := c.ConcludeCheckRun(ctx, checkID, gate.Conclusion(v, gateOpts), title, summary); err != nil {
@@ -852,7 +852,7 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 		postContextComment(ctx, c, num, reviewerID, ctxOutcome, true)
 	}
 
-	title, summary := gate.CheckRunPayload(rec, verdict, reason)
+	title, summary := checkRunPayload(rec, verdict, reason)
 	fmt.Printf("%s — %s\n%s\n%s\n", verdict, reason, title, summary)
 	printRecord(rec)
 	if unanchorable > 0 {
@@ -883,6 +883,7 @@ func gateExit(v model.Verdict, opts gate.Options) error {
 }
 
 func concludeFailure(ctx context.Context, c *githubclient.Client, checkID int64, dryRun bool, gateOpts gate.Options, v model.Verdict, reason string) error {
+	reason = published.text(reason)
 	fmt.Printf("%s — %s\n", v, reason)
 	if !dryRun && checkID != 0 {
 		if err := c.ConcludeCheckRun(ctx, checkID, gate.Conclusion(v, gateOpts), "Cite could not evaluate", reason); err != nil {
