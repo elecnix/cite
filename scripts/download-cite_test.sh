@@ -42,9 +42,13 @@ assert_contains() { # assert_contains <what> <needle> <haystack>
 }
 
 # The stub stands in for curl: it records the URL it was handed (last
-# argument) and its full command line, then creates the file named after -o, so
-# a run can be asserted without reaching the network. CURL_FAIL makes it fail
-# like curl does on an HTTP error: a partial file, a message, exit 22.
+# argument) and its full command line, one line per request, then creates the
+# file named after -o, so a run can be asserted without reaching the network.
+# CURL_FAIL=1 makes it fail like `curl -f -w '%{http_code}'` does: a partial
+# file, a message, the status on stdout and a non-zero exit.
+#   CURL_STATUS  HTTP status of a failure (default 504; 000 for no response)
+#   CURL_EXIT    exit code of a failure (default 22)
+#   CURL_TIMES   how many requests fail before one succeeds (default: all)
 stub="$work/bin/curl"
 mkdir -p "$work/bin"
 cat > "$stub" <<'EOF'
@@ -59,19 +63,27 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ "${CURL_FAIL:-0}" = "1" ]; then
+requests="$(wc -l < "$CURL_LOG")"
+if [ "${CURL_FAIL:-0}" = "1" ] && [ "$requests" -le "${CURL_TIMES:-1000}" ]; then
   [ -n "$outfile" ] && printf 'partial' > "$outfile"
-  printf 'curl: (22) The requested URL returned error: 504\n' >&2
-  exit 22
+  printf 'curl: (%s) The requested URL returned error: %s\n' "${CURL_EXIT:-22}" "${CURL_STATUS:-504}" >&2
+  printf '%s' "${CURL_STATUS:-504}"
+  exit "${CURL_EXIT:-22}"
 fi
 [ -n "$outfile" ] && printf 'stub binary\n' > "$outfile"
+printf '200'
 exit 0
 EOF
 chmod +x "$stub"
 
+# No test may sleep for the real backoff; the defaults are asserted by their
+# own cases, which unset this.
+export CITE_DOWNLOAD_BACKOFF=0
+
 urls="$work/urls.log"
 args="$work/args.log"
 pathdir="$work/github-path"
+summary="$work/step-summary"
 
 # action_path <version-file-content> — a fixture action checkout holding one
 # VERSION file, which is all download-cite.sh reads from the action.
@@ -92,6 +104,7 @@ run() {
   : > "$urls"
   : > "$args"
   : > "$pathdir"
+  : > "$summary"
   rm -rf "$work/tmp"
   mkdir -p "$work/tmp"
   if [ "$v" = "-" ]; then
@@ -100,7 +113,8 @@ run() {
     export CITE_VERSION="$v"
   fi
   CURL_LOG="$urls" CURL_ARGS_LOG="$args" GITHUB_ACTION_PATH="$ap" RUNNER_ARCH="$arch" \
-    RUNNER_TEMP="$work/tmp" GITHUB_PATH="$pathdir" CURL="$stub" \
+    RUNNER_TEMP="$work/tmp" GITHUB_PATH="$pathdir" CURL="${RUN_CURL:-$stub}" \
+    GITHUB_STEP_SUMMARY="$summary" \
     bash "$download" 2>&1
 }
 
@@ -138,49 +152,201 @@ out="$(run latest)"; status=$?
 assert_eq "latest is the documented float" \
   "https://github.com/elecnix/cite/releases/latest/download/cite-linux-amd64" "$(cat "$urls")"
 
-# --- the retry window: minutes, not seconds --------------------------------
-# The failure that motivated it was four fast 504s inside about seven seconds,
-# which is the whole window `--retry 3` covered (elecnix/gridkeeper run
-# 35618280194). These assertions are that window, so a later edit cannot shrink
-# it back to seconds without a red test.
-out="$(run -)"; status=$?
-assert_eq "a stubbed download succeeds" 0 "$status"
-assert_contains "the retry count" "--retry 6" "$(cat "$args")"
-assert_contains "the retry spacing" "--retry-delay 15" "$(cat "$args")"
-assert_contains "a total time budget" "--retry-max-time 180" "$(cat "$args")"
-assert_contains "a connect timeout" "--connect-timeout 10" "$(cat "$args")"
+requests() { wc -l < "$urls" | tr -d '[:space:]'; }
 
-# Each knob is overridable: this is wall-clock time every job pays.
-export CITE_DOWNLOAD_ATTEMPTS=2 CITE_DOWNLOAD_BACKOFF=1 CITE_DOWNLOAD_MAX_TIME=30 CITE_DOWNLOAD_CONNECT_TIMEOUT=3
-out="$(run -)"; status=$?
-unset CITE_DOWNLOAD_ATTEMPTS CITE_DOWNLOAD_BACKOFF CITE_DOWNLOAD_MAX_TIME CITE_DOWNLOAD_CONNECT_TIMEOUT
-assert_eq "an overridden window still downloads" 0 "$status"
-assert_contains "an overridden retry count" "--retry 2" "$(cat "$args")"
-assert_contains "an overridden retry spacing" "--retry-delay 1" "$(cat "$args")"
-assert_contains "an overridden time budget" "--retry-max-time 30" "$(cat "$args")"
-assert_contains "an overridden connect timeout" "--connect-timeout 3" "$(cat "$args")"
+assert_not_installed() { # assert_not_installed <what>
+  if [ -e "$work/tmp/cite-bin/cite" ]; then
+    fail "$1: a failed download left a truncated binary behind"
+  fi
+  if [ -s "$pathdir" ]; then
+    fail "$1: a failed download still exported a directory on GITHUB_PATH"
+  fi
+}
+
+# --- real curl against a local server ---------------------------------------
+# GitHub's release CDN answers HTTP 618 when it refuses a request
+# (elecnix/your-attention#389). curl's own --retry ignores that status, and a
+# stubbed curl cannot show it, so these cases run the real one.
+cat > "$work/server.py" <<'EOF'
+import http.server, sys, time
+
+# GET /<name>/<status>/<times>: answer <status> <times> times, then 200.
+# GET /slow: send nothing for ten seconds.
+seen = {}
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(sys.argv[2], "a") as log:
+            log.write(self.path + "\n")
+        if self.path == "/slow":
+            time.sleep(10)
+            return
+        _, _, status, times = self.path.split("/")
+        seen[self.path] = seen.get(self.path, 0) + 1
+        code = int(status) if seen[self.path] <= int(times) else 200
+        body = b"real binary\n" if code == 200 else b"refused\n"
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server.daemon_threads = True
+with open(sys.argv[1], "w") as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+EOF
+hits="$work/hits.log"
+: > "$hits"
+python3 "$work/server.py" "$work/port" "$hits" &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null; rm -rf "${work:?}"' EXIT
+for _ in $(seq 100); do
+  [ -s "$work/port" ] && break
+  sleep 0.1
+done
+base="http://127.0.0.1:$(cat "$work/port")"
+
+# Real curl with the release URL (the last argument) swapped for LOCAL_URL.
+cat > "$work/bin/local-curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${!#}" >> "$CURL_LOG"
+exec curl -q --noproxy '*' "${@:1:$#-1}" "$LOCAL_URL"
+EOF
+chmod +x "$work/bin/local-curl"
+
+run_local() { # run_local <path on the local server, or a full URL>
+  : > "$hits"
+  case "$1" in
+    http*) export LOCAL_URL="$1" ;;
+    *) export LOCAL_URL="$base$1" ;;
+  esac
+  RUN_CURL="$work/bin/local-curl" run -
+}
+
+hit_count() { wc -l < "$hits" | tr -d '[:space:]'; }
+
+out="$(run_local /ride-out/618/3)"; status=$?
+assert_eq "three 618s then a 200: exit status" 0 "$status"
+assert_eq "three 618s then a 200: requests" 4 "$(hit_count)"
+assert_eq "three 618s then a 200: the binary" "real binary" "$(cat "$work/tmp/cite-bin/cite" 2>/dev/null)"
+assert_eq "three 618s then a 200: GITHUB_PATH" "$work/tmp/cite-bin" "$(cat "$pathdir")"
+
+# A mistyped version: must not wait out the window.
+out="$(run_local /typo/404/99)"; status=$?
+assert_eq "a 404 fails" 1 "$status"
+assert_eq "a 404 is asked once" 1 "$(hit_count)"
+assert_contains "a 404 is counted as one attempt" "after 1 attempt " "$out"
+assert_contains "a 404 names the status" "HTTP 404" "$out"
+assert_contains "a 404 points at the version" "no such asset" "$out"
+assert_not_installed "404"
+
+out="$(run_local /down/618/99)"; status=$?
+assert_eq "a lasting 618 fails" 1 "$status"
+assert_eq "a lasting 618 uses every retry" 7 "$(hit_count)"
+assert_contains "a lasting 618 reports its real attempts" "after 7 attempts " "$out"
+assert_contains "a lasting 618 names the status" "HTTP 618" "$out"
+assert_contains "a lasting 618 is not a verdict" "could not run" "$out"
+assert_contains "a lasting 618 says so" "says nothing about the pull request" "$out"
+assert_contains "the summary says the check could not run" "could not run" "$(cat "$summary")"
+assert_contains "the summary names the URL" "$tagged/v0.8.0/cite-linux-amd64" "$(cat "$summary")"
+assert_contains "the summary names the status" "HTTP 618" "$(cat "$summary")"
+assert_not_installed "lasting 618"
+
+# Nothing listens on port 1.
+out="$(CITE_DOWNLOAD_ATTEMPTS=2 run_local http://127.0.0.1:1/)"; status=$?
+assert_eq "a refused connection fails" 1 "$status"
+assert_contains "a refused connection is retried" "after 3 attempts " "$out"
+assert_contains "a refused connection passes curl's error on" "curl: (7)" "$out"
+
+# The time budget covers the time spent inside a request.
+before=$SECONDS
+out="$(CITE_DOWNLOAD_MAX_TIME=2 run_local /slow)"; status=$?
+assert_eq "a hanging request fails" 1 "$status"
+if [ $((SECONDS - before)) -gt 5 ]; then
+  fail "a hanging request overran a 2s budget: $((SECONDS - before))s"
+fi
+assert_contains "a hanging request reports curl's timeout" "curl: (28)" "$out"
+
+# --- which failures are retried ---------------------------------------------
+export CURL_FAIL=1
+for code in 403 408 429 500 502 503 504 618; do
+  out="$(CURL_STATUS=$code CURL_TIMES=2 run -)"; status=$?
+  assert_eq "$code twice then success: exit status" 0 "$status"
+  assert_eq "$code twice then success: requests" 3 "$(requests)"
+done
+for code in 400 401 404 405 410 451; do
+  out="$(CURL_STATUS=$code run -)"; status=$?
+  assert_eq "$code is definitive: exit status" 1 "$status"
+  assert_eq "$code is definitive: requests" 1 "$(requests)"
+done
+# Timeouts, resets and truncated transfers, the last one after a 200.
+for case in 6:000 28:000 56:000 18:200; do
+  out="$(CURL_EXIT=${case%:*} CURL_STATUS=${case#*:} CURL_TIMES=1 run -)"; status=$?
+  assert_eq "curl exit ${case%:*} is retried" 2 "$(requests)"
+done
+# A broken runner is not going to mend: a write error, a missing curl.
+for code in 23 127; do
+  out="$(CURL_EXIT=$code CURL_STATUS=000 run -)"; status=$?
+  assert_eq "curl exit $code is definitive" 1 "$(requests)"
+done
+
+# --- the retry window --------------------------------------------------------
+# Six retries fifteen seconds apart, at most three minutes, ten seconds to
+# connect. The sleep is stubbed so the default spacing costs nothing.
+cat > "$work/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$SLEEP_LOG"
+EOF
+chmod +x "$work/bin/sleep"
+unset CITE_DOWNLOAD_BACKOFF
+export SLEEP_LOG="$work/sleeps.log"
+: > "$SLEEP_LOG"
+out="$(PATH="$work/bin:$PATH" run -)"; status=$?
+assert_eq "default window: requests" 7 "$(requests)"
+assert_eq "default window: spacing" "15 15 15 15 15 15" "$(tr '\n' ' ' < "$SLEEP_LOG" | sed 's/ $//')"
+assert_contains "default connect timeout" "--connect-timeout 10" "$(head -n 1 "$args")"
+assert_contains "default time budget" "--max-time 180" "$(head -n 1 "$args")"
+
+: > "$SLEEP_LOG"
+out="$(PATH="$work/bin:$PATH" CITE_DOWNLOAD_ATTEMPTS=2 CITE_DOWNLOAD_BACKOFF=1 \
+  CITE_DOWNLOAD_MAX_TIME=30 CITE_DOWNLOAD_CONNECT_TIMEOUT=3 run -)"; status=$?
+assert_eq "overridden retry count" 3 "$(requests)"
+assert_eq "overridden spacing" "1 1" "$(tr '\n' ' ' < "$SLEEP_LOG" | sed 's/ $//')"
+assert_contains "overridden connect timeout" "--connect-timeout 3" "$(head -n 1 "$args")"
+assert_contains "overridden time budget" "--max-time 30" "$(head -n 1 "$args")"
+
+# A retry that could not start inside the budget is not waited for.
+: > "$SLEEP_LOG"
+out="$(PATH="$work/bin:$PATH" CITE_DOWNLOAD_BACKOFF=60 CITE_DOWNLOAD_MAX_TIME=30 run -)"; status=$?
+assert_eq "a backoff past the budget: requests" 1 "$(requests)"
+assert_eq "a backoff past the budget: no sleep" "" "$(cat "$SLEEP_LOG")"
+
+# 0 means no budget, as it does to curl.
+out="$(CITE_DOWNLOAD_BACKOFF=0 CITE_DOWNLOAD_MAX_TIME=0 run -)"; status=$?
+assert_eq "no budget: requests" 7 "$(requests)"
+case "$(cat "$args")" in
+  *--max-time*) fail "a zero budget still set --max-time" ;;
+esac
+export CITE_DOWNLOAD_BACKOFF=0
+
+out="$(CITE_DOWNLOAD_BACKOFF=soon run -)"; status=$?
+assert_eq "a non-numeric knob is refused" 1 "$status"
+assert_contains "a non-numeric knob is named" "CITE_DOWNLOAD_BACKOFF" "$out"
 
 # --- a failed download: named, cleaned up, and off GITHUB_PATH --------------
-# A failed fetch must say which release and URL failed, pass curl's own message
-# through, leave no truncated binary for a later step to execute, and not put a
-# directory on GITHUB_PATH as if it had installed something.
-export CURL_FAIL=1
 out="$(run -)"; status=$?
 unset CURL_FAIL
-if [ "$status" -eq 0 ]; then
-  fail "a failing download was reported as success"
-fi
-assert_contains "a failure names the release and the window" \
-  "download failed for v0.8.0 after 6 retries over up to 180s" "$out"
+assert_eq "a failing download fails" 1 "$status"
+assert_contains "a failure names the release and the attempts" \
+  "download failed for v0.8.0 after 7 attempts " "$out"
 assert_contains "a failure names the URL" \
   "releases/download/v0.8.0/cite-linux-amd64" "$out"
 assert_contains "a failure passes curl's message through" "error: 504" "$out"
-if [ -e "$work/tmp/cite-bin/cite" ]; then
-  fail "a failed download left a truncated binary behind"
-fi
-if [ -s "$pathdir" ]; then
-  fail "a failed download still exported a directory on GITHUB_PATH"
-fi
+assert_not_installed "stubbed 504"
 
 # --- refusals: loud, before any request, naming the accepted shapes ---------
 # Each of these used to build a URL that 404s (or, worse, silently downloaded a
@@ -298,4 +464,4 @@ if [ "$fails" -gt 0 ]; then
   exit 1
 fi
 
-printf 'ok — the version default, the refusals, the retry window, and the three version pins\n'
+printf 'ok — the version default, the refusals, the retries, and the three version pins\n'

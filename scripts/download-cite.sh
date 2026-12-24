@@ -27,10 +27,11 @@
 #   RUNNER_ARCH         X64 or ARM64
 #   RUNNER_TEMP         writable directory for the binary
 #   GITHUB_PATH         file the install directory is appended to
+#   GITHUB_STEP_SUMMARY file a download failure is also written to, if set
 #   CURL                curl command to use (default: curl; overridable for
 #                       tests, which stub it rather than reach the network)
 #   CITE_DOWNLOAD_ATTEMPTS, CITE_DOWNLOAD_BACKOFF, CITE_DOWNLOAD_MAX_TIME,
-#                       CITE_DOWNLOAD_CONNECT_TIMEOUT — the retry window below
+#                       CITE_DOWNLOAD_CONNECT_TIMEOUT: the retry window below
 
 set -euo pipefail
 
@@ -97,35 +98,94 @@ mkdir -p "$cite_bin"
 
 # The download is retried for minutes, not seconds. Measured on 2026-09-21: the
 # release-asset endpoint answered four fast 504s inside about seven seconds,
-# which is the whole window `--retry 3` covers, then served the same URL
-# normally, so the job died over a blip a longer window would have ridden out
-# (elecnix/gridkeeper run 35618280194). Defaults: six retries fifteen seconds
-# apart, at most three minutes total, ten seconds to connect. Each knob is
+# then served the same URL normally, so the job died over a blip a longer
+# window would have ridden out (elecnix/gridkeeper run 35618280194). Defaults:
+# six retries fifteen seconds apart, at most three minutes in all, requests
+# included (0 lifts that bound), ten seconds to connect. Each knob is
 # overridable, because this is wall-clock time every consumer's job pays.
 #
-# `--retry-all-errors` is deliberately absent: it would also retry a 404,
-# which is what a mistyped `version:` input looks like, for the whole window.
-# curl already retries the transient statuses without it: 408, 429, 500, 502,
-# 503, 504.
-attempts="${CITE_DOWNLOAD_ATTEMPTS:-6}"
-backoff="${CITE_DOWNLOAD_BACKOFF:-15}"
-max_time="${CITE_DOWNLOAD_MAX_TIME:-180}"
-connect_timeout="${CITE_DOWNLOAD_CONNECT_TIMEOUT:-10}"
+# The loop is here rather than in `curl --retry` because curl retries only 408,
+# 429, 500, 502, 503 and 504, and the release CDN also refuses with HTTP 618
+# (elecnix/your-attention#389). Every failure is retried unless another request
+# cannot change the answer, so a mistyped `version:` input (a 404) still fails
+# at once. 403 is retried because a CDN can answer it when it throttles.
+knob() { # knob <name> <default>: a whole number from the environment
+  local value="${!1:-$2}"
+  if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+    echo "cite: $1 is '$value', which is not a whole number." >&2
+    return 1
+  fi
+  echo "$((10#$value))"
+}
+retries="$(knob CITE_DOWNLOAD_ATTEMPTS 6)"
+backoff="$(knob CITE_DOWNLOAD_BACKOFF 15)"
+max_time="$(knob CITE_DOWNLOAD_MAX_TIME 180)"
+connect_timeout="$(knob CITE_DOWNLOAD_CONNECT_TIMEOUT 10)"
 
 # The version and URL are printed before the download so a failed fetch is
 # diagnosable from the log alone: which version, which platform, which URL.
 echo "cite: downloading $resolved ($url)"
-if ! "$CURL" -fsSL \
-  --retry "$attempts" \
-  --retry-delay "$backoff" \
-  --retry-max-time "$max_time" \
-  --connect-timeout "$connect_timeout" \
-  -o "$cite_bin/cite" "$url"; then
-  echo "cite: download failed for $resolved after ${attempts} retries over up to ${max_time}s: $url" >&2
-  echo "cite: a 404 above means release $resolved has no such asset; a 5xx above means retry the job" >&2
+
+curl_log="$RUNNER_TEMP/cite-download.err"
+started=$SECONDS
+tries=0
+while :; do
+  tries=$((tries + 1))
+  limits=(--connect-timeout "$connect_timeout")
+  if [ "$max_time" -gt 0 ]; then
+    left=$((max_time - (SECONDS - started)))
+    # curl reads --max-time 0 as no limit.
+    limits+=(--max-time "$((left > 0 ? left : 1))")
+  fi
+
+  rc=0
+  status="$("$CURL" -fsSL "${limits[@]}" -w '%{http_code}' \
+    -o "$cite_bin/cite" "$url" 2>"$curl_log")" || rc=$?
+  cat "$curl_log" >&2
+  [ "$rc" -eq 0 ] && break
+
   # curl -o leaves whatever it wrote before it gave up. Remove it rather than
   # leave a truncated binary where a later step would run it.
   rm -f "$cite_bin/cite"
+
+  if [ "$rc" -eq 22 ]; then
+    reason="HTTP $status"
+  else
+    reason="$(tail -n 1 "$curl_log")"
+    reason="${reason:-curl exit $rc}"
+  fi
+
+  # Definitive: the server's answer about this request, or a runner that
+  # cannot run curl or write the file.
+  case "$rc:$status" in
+    22:400 | 22:401 | 22:404 | 22:405 | 22:410 | 22:451) break ;;
+    2:* | 3:* | 23:* | 126:* | 127:*) break ;;
+  esac
+  [ "$tries" -gt "$retries" ] && break
+  # A retry that could not start inside the budget is not worth waiting for.
+  [ "$max_time" -gt 0 ] && [ $((SECONDS - started + backoff)) -ge "$max_time" ] && break
+
+  echo "cite: attempt $tries failed ($reason); retrying in ${backoff}s" >&2
+  sleep "$backoff"
+done
+
+if [ "$rc" -ne 0 ]; then
+  noun=attempts
+  [ "$tries" -eq 1 ] && noun=attempt
+  case "$rc:$status" in
+    22:404 | 22:410)
+      advice="Release $resolved has no such asset. Check the \`version\` input."
+      ;;
+    *)
+      advice="The check could not run, and this says nothing about the pull request. Re-run the job later."
+      ;;
+  esac
+  summary="download failed for $resolved after $tries $noun in $((SECONDS - started))s: $reason"
+  echo "cite: $summary: $url" >&2
+  echo "cite: $advice" >&2
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '### Cite: %s\n\n%s\n\nURL: %s\n' "$summary" "$advice" "$url" >> "$GITHUB_STEP_SUMMARY"
+  fi
   exit 1
 fi
 chmod +x "$cite_bin/cite"
