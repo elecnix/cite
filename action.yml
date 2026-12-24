@@ -65,7 +65,8 @@ inputs:
     description: >
       Name posted in place of the model id in the pull request comment and the
       check run, for a model id that should stay private. They then carry no
-      error text, and the job log masks the model ids and endpoint. The log header that lists this
+      error text, and the job log masks the model ids and
+      endpoint. The log header that lists this
       step's inputs is printed before that, so pass model_id,
       fallback_model_ids and model_base_url from secrets too. Empty means the
       model id is shown.

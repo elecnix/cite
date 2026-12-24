@@ -103,8 +103,9 @@ the model id in the pull request comment and the check run, and posts no error
 text there. A failure keeps its class, such as `model_error`, and the error stays
 in the job log.
 
-In GitHub Actions, Cite also asks the runner to mask every model id and endpoint
-in the rest of the job log. Calls, cost lookup and the run record keep the real
+In GitHub Actions, Cite also asks the runner to mask, in the rest of the job log,
+each model id and endpoint that its flags, variables and loaded configuration
+name. Calls, cost lookup and the run record keep the real
 id. With no name set, nothing changes. See
 [security.md](security.md#keeping-a-model-id-private) for what the name does not
 cover.
