@@ -235,7 +235,9 @@ summary names the cause:
   `CITE_DEBUG=1` on the review job is what dumps it.
 - **`output truncated at token cap (finish_reason=length)`.** The review of that
   file did not fit in the output budget. The model wrote an answer and Cite cut
-  it off, so the failure repeats and Cite does not retry. Raise
+  it off. Cite re-asks after a cut at the smaller first budget, so this error
+  means that the full cap was too small as well. The same request would fail the
+  same way there, and Cite does not repeat it. Raise
   `roles.review.max_output_tokens`, or declare the model's real `max_tokens`
   under its provider entry; see
   [the output cap](configuration.md#the-output-cap). A truncated review is
