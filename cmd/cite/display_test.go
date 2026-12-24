@@ -51,12 +51,14 @@ func applyModelSettings(t *testing.T, displayName string) string {
 }
 
 // gatewayFailure reviews one file against a gateway that answers every call
-// with a long 404 naming the model, and returns the record the gate judged.
+// with a long 404, and returns the record the gate judged. Cite's own hint after
+// the gateway's text adds the model id, and the length of that text puts the cut
+// of the file's Detail inside the id.
 func gatewayFailure(t *testing.T, id string) *model.RunRecord {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":{"message":"` + strings.Repeat("no route ", 16) + `"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"` + strings.Repeat("no route ", 14) + `"}}`))
 	}))
 	t.Cleanup(srv.Close)
 	diff, err := scope.ParseUnifiedDiff("diff --git a/pkg/encoder.go b/pkg/encoder.go\n--- a/pkg/encoder.go\n+++ b/pkg/encoder.go\n@@ -1 +1 @@\n-a\n+b\n")
@@ -80,6 +82,9 @@ func gatewayFailure(t *testing.T, id string) *model.RunRecord {
 	}
 	rec.Coverage = scope.ComputeCoverage(rec.Files, len(manifest))
 	rec.Verdict, rec.VerdictReason = gate.Decide(rec, cfg, gate.Options{})
+	if detail := rec.Files[0].Detail; !strings.Contains(detail, "internal-mo") {
+		t.Fatalf("the fixture's error does not reach the model id: %q", detail)
+	}
 	return rec
 }
 
