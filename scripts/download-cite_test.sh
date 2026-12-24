@@ -170,7 +170,8 @@ assert_not_installed() { # assert_not_installed <what>
 cat > "$work/server.py" <<'EOF'
 import http.server, sys, time
 
-# GET /<name>/<status>/<times>: answer <status> <times> times, then 200.
+# GET /<name>/<status>/<times>: answer <status> <times> times, then 200. A
+# refusal for /asked-to-wait/ carries Retry-After: 40.
 # GET /slow: send nothing for ten seconds.
 seen = {}
 
@@ -186,6 +187,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         code = int(status) if seen[self.path] <= int(times) else 200
         body = b"real binary\n" if code == 200 else b"refused\n"
         self.send_response(code)
+        if code != 200 and self.path.startswith("/asked-to-wait/"):
+            self.send_header("Retry-After", "40")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -211,10 +214,14 @@ done
 base="http://127.0.0.1:$(cat "$work/port")"
 
 # Real curl with the release URL (the last argument) swapped for LOCAL_URL.
+# The stub is also named curl, so the real one is resolved before any case puts
+# $work/bin on PATH.
+REAL_CURL="$(command -v curl)"
+export REAL_CURL
 cat > "$work/bin/local-curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "${!#}" >> "$CURL_LOG"
-exec curl -q --noproxy '*' "${@:1:$#-1}" "$LOCAL_URL"
+exec "$REAL_CURL" -q --noproxy '*' "${@:1:$#-1}" "$LOCAL_URL"
 EOF
 chmod +x "$work/bin/local-curl"
 
@@ -288,6 +295,12 @@ for case in 6:000 28:000 56:000 18:200; do
   out="$(CURL_EXIT=${case%:*} CURL_STATUS=${case#*:} CURL_TIMES=1 run -)"; status=$?
   assert_eq "curl exit ${case%:*} is retried" 2 "$(requests)"
 done
+# Some curl releases report an HTTP/2 error status as a receive error (56), not
+# as 22. The status decides, whatever curl's exit code.
+out="$(CURL_EXIT=56 CURL_STATUS=404 run -)"; status=$?
+assert_eq "a 404 reported as exit 56 is asked once" 1 "$(requests)"
+assert_contains "a 404 reported as exit 56 names the status" "HTTP 404" "$out"
+assert_contains "a 404 reported as exit 56 points at the version" "no such asset" "$out"
 # A broken runner is not going to mend: a write error, a missing curl.
 for code in 23 127; do
   out="$(CURL_EXIT=$code CURL_STATUS=000 run -)"; status=$?
@@ -318,6 +331,20 @@ assert_eq "overridden retry count" 3 "$(requests)"
 assert_eq "overridden spacing" "1 1" "$(tr '\n' ' ' < "$SLEEP_LOG" | sed 's/ $//')"
 assert_contains "overridden connect timeout" "--connect-timeout 3" "$(head -n 1 "$args")"
 assert_contains "overridden time budget" "--max-time 30" "$(head -n 1 "$args")"
+
+assert_contains "a stalled request is cut off so it can be retried" \
+  "--speed-limit 1 --speed-time 30" "$(head -n 1 "$args")"
+
+# A server that asks for a longer wait gets it.
+: > "$SLEEP_LOG"
+out="$(PATH="$work/bin:$PATH" CITE_DOWNLOAD_BACKOFF=15 run_local /asked-to-wait/429/1)"; status=$?
+assert_eq "Retry-After: exit status" 0 "$status"
+assert_eq "Retry-After is honored over a shorter backoff" "40" "$(cat "$SLEEP_LOG")"
+
+# curl takes a fraction of a second to connect, and so does the knob.
+out="$(CITE_DOWNLOAD_CONNECT_TIMEOUT=2.5 CURL_TIMES=0 run -)"; status=$?
+assert_eq "a fractional connect timeout: exit status" 0 "$status"
+assert_contains "a fractional connect timeout is passed on" "--connect-timeout 2.5" "$(cat "$args")"
 
 # A retry that could not start inside the budget is not waited for.
 : > "$SLEEP_LOG"

@@ -120,18 +120,20 @@ knob() { # knob <name> <default>: a whole number from the environment
 retries="$(knob CITE_DOWNLOAD_ATTEMPTS 6)"
 backoff="$(knob CITE_DOWNLOAD_BACKOFF 15)"
 max_time="$(knob CITE_DOWNLOAD_MAX_TIME 180)"
-connect_timeout="$(knob CITE_DOWNLOAD_CONNECT_TIMEOUT 10)"
+connect_timeout="${CITE_DOWNLOAD_CONNECT_TIMEOUT:-10}"
 
 # The version and URL are printed before the download so a failed fetch is
 # diagnosable from the log alone: which version, which platform, which URL.
 echo "cite: downloading $resolved ($url)"
 
 curl_log="$RUNNER_TEMP/cite-download.err"
+headers="$RUNNER_TEMP/cite-download.headers"
 started=$SECONDS
 tries=0
 while :; do
   tries=$((tries + 1))
-  limits=(--connect-timeout "$connect_timeout")
+  # A request that stalls is cut off, so it leaves time for another one.
+  limits=(--connect-timeout "$connect_timeout" --speed-limit 1 --speed-time 30)
   if [ "$max_time" -gt 0 ]; then
     left=$((max_time - (SECONDS - started)))
     # curl reads --max-time 0 as no limit.
@@ -139,7 +141,8 @@ while :; do
   fi
 
   rc=0
-  status="$("$CURL" -fsSL "${limits[@]}" -w '%{http_code}' \
+  : > "$headers"
+  status="$("$CURL" -fsSL "${limits[@]}" -D "$headers" -w '%{http_code}' \
     -o "$cite_bin/cite" "$url" 2>"$curl_log")" || rc=$?
   cat "$curl_log" >&2
   [ "$rc" -eq 0 ] && break
@@ -148,7 +151,10 @@ while :; do
   # leave a truncated binary where a later step would run it.
   rm -f "$cite_bin/cite"
 
-  if [ "$rc" -eq 22 ]; then
+  # The status decides, not curl's exit code: some releases report an HTTP/2
+  # error status as a receive error (56) rather than 22.
+  [[ "$status" =~ ^[0-9]+$ ]] || status=000
+  if [ "$((10#$status))" -ge 400 ]; then
     reason="HTTP $status"
   else
     reason="$(tail -n 1 "$curl_log")"
@@ -157,23 +163,33 @@ while :; do
 
   # Definitive: the server's answer about this request, or a runner that
   # cannot run curl or write the file.
-  case "$rc:$status" in
-    22:400 | 22:401 | 22:404 | 22:405 | 22:410 | 22:451) break ;;
-    2:* | 3:* | 23:* | 126:* | 127:*) break ;;
+  case "$status" in
+    400 | 401 | 404 | 405 | 410 | 451) break ;;
+  esac
+  case "$rc" in
+    2 | 3 | 23 | 126 | 127) break ;;
   esac
   [ "$tries" -gt "$retries" ] && break
+  # Wait longer when the server asks for it. Redirects leave several header
+  # blocks, and only the last one answers for this failure.
+  wait_for="$backoff"
+  asked="$(awk '/^HTTP\// { v = "" }
+    tolower($1) == "retry-after:" { v = $2 } END { print v }' "$headers" | tr -d '\r')"
+  if [[ "$asked" =~ ^[0-9]+$ ]] && [ "$((10#$asked))" -gt "$wait_for" ]; then
+    wait_for="$((10#$asked))"
+  fi
   # A retry that could not start inside the budget is not worth waiting for.
-  [ "$max_time" -gt 0 ] && [ $((SECONDS - started + backoff)) -ge "$max_time" ] && break
+  [ "$max_time" -gt 0 ] && [ $((SECONDS - started + wait_for)) -ge "$max_time" ] && break
 
-  echo "cite: attempt $tries failed ($reason); retrying in ${backoff}s" >&2
-  sleep "$backoff"
+  echo "cite: attempt $tries failed ($reason); retrying in ${wait_for}s" >&2
+  sleep "$wait_for"
 done
 
 if [ "$rc" -ne 0 ]; then
   noun=attempts
   [ "$tries" -eq 1 ] && noun=attempt
-  case "$rc:$status" in
-    22:404 | 22:410)
+  case "$status" in
+    404 | 410)
       advice="Release $resolved has no such asset. Check the \`version\` input."
       ;;
     *)
