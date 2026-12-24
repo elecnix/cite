@@ -371,7 +371,13 @@ large briefing-style inputs truncated identically at the old default
 65536 on top of it, and a roughly 100 KB briefing file still ran out of room.
 131072 gives the worst case four times the room it needs.
 
-**The cap is an ANSWER budget, and on a reasoning model it is not only that.** Providers that bill reasoning tokens against `max_tokens` spend them out of the same number, so the surplus above the answer's worst case is not spare room. It is thinking budget handed to the model. Give that surplus to a model that will not stop and it takes everything, then hands back no answer. One budget covers both halves of the job, so raising the cap enlarges that failure. Cite tells this case apart from a real overflow and spends one bounded retry on it (see
+When nothing configures the cap, a review's first attempt asks for 32768 tokens
+(unless a `fallback` chain or a pinned `reasoning_effort` is in force), which
+was enough for about 95% of 123 measured reviews. Cite goes up to the full
+131072 only for a file that needs it. An explicit cap, from any layer, applies
+from the first attempt.
+
+**The cap is an ANSWER budget, and on a reasoning model it is not only that.** Providers that bill reasoning tokens against `max_tokens` spend them out of the same number, so the surplus above the answer's worst case is not spare room. It is thinking budget handed to the model. Give that surplus to a model that will not stop and it takes everything, then hands back no answer. One budget covers both halves of the job, so raising the cap enlarges that failure. Cite tells this case apart from a real overflow and spends up to two bounded recoveries on it (see
 [the model never stops](troubleshooting.md#the-model-never-stops-and-i-get-could_not_evaluate))
 rather than losing the file to a terminal deterministic failure.
 

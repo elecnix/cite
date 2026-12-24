@@ -1251,8 +1251,8 @@ func TestReviewOutputCapFitsWorstCaseFindings(t *testing.T) {
 			"(%d findings x ~600 tokens); a cap this small truncates large files",
 			got, worstCase, config.MaxCommentsCap)
 	}
-	if got != defaultReviewMaxTokens {
-		t.Errorf("review call MaxOutputTokens = %d, want the default %d", got, defaultReviewMaxTokens)
+	if got != firstReviewBudget {
+		t.Errorf("review call MaxOutputTokens = %d, want the first attempt's %d", got, firstReviewBudget)
 	}
 }
 

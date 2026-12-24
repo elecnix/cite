@@ -235,7 +235,9 @@ summary names the cause:
   `CITE_DEBUG=1` on the review job is what dumps it.
 - **`output truncated at token cap (finish_reason=length)`.** The review of that
   file did not fit in the output budget. The model wrote an answer and Cite cut
-  it off, so the failure repeats and Cite does not retry. Raise
+  it off. Cite re-asks after a cut at the smaller first budget, so this error
+  means that the full cap was too small as well. The same request would fail the
+  same way there, and Cite does not repeat it. Raise
   `roles.review.max_output_tokens`, or declare the model's real `max_tokens`
   under its provider entry; see
   [the output cap](configuration.md#the-output-cap). A truncated review is
@@ -293,15 +295,15 @@ accepts them.
 
 ### The model never stops and I get COULD_NOT_EVALUATE
 
-**`the model never stops`** appears in a file's reason, alongside a
-`runaway generation` error that reports how the output tokens went. The provider
-turned the whole `roles.review.max_output_tokens` budget into reasoning tokens
-and gave back no answer. The captured response has an empty `content`, and every
-output token is accounted for. What Cite writes to the capture file is a
-**reasoning trace**, so the file's size measures how long the model thought
-rather than how much it said. Not every provider itemises a token split, and
-where one does not, Cite reports how many characters of reasoning came back, a
-figure that has covered the entire response in every measurement so far.
+**`the model never stops`** appears in a file's reason, alongside a `runaway
+generation` error that reports how the output tokens went. The provider turned
+the call's whole output budget into reasoning tokens and gave back no answer.
+The captured response has an empty `content`, and every output token is
+accounted for. What Cite writes to the capture file is a **reasoning trace**,
+so the file's size measures how long the model thought rather than how much it
+said. Not every provider itemises a token split, and where one does not, Cite
+reports how many characters of reasoning came back, a figure that has covered
+the entire response in every measurement so far.
 
 **Raising the cap makes this worse.** One budget covers thinking and answering,
 so reasoning tokens come out of the same `max_tokens` an answer would have used.
@@ -309,19 +311,34 @@ On one measured request, doubling the cap from 12288 to 24576 grew the trace
 from 96 KB to 186 KB. Both runs ended with an empty answer.
 
 Cite handles this differently from a real overflow, because the failure does not
-repeat. The file's review gets **one** retry, with reasoning held to a fixed
-allowance and the output budget cut to 8192 tokens. Cite cuts that budget so
-the retry differs from the request that failed: a runaway's reasoning length
-tracks the budget it is handed rather than the size of the task, so re-sending
-the same cap reproduces the failure at full length. Cite never asks for more
-than the budget that role resolved to, so a role pinned below 8192 keeps the
-operator's own number. Setting `reasoning_effort` yourself keeps your value,
-since Cite never overrides it. If that retry also runs long, Cite records the
-file as errored (`runaway_generation`) and the gate concludes
-`COULD_NOT_EVALUATE`, so a run never passes on a review that never happened.
-For a model that runs long every time, pin a `reasoning_effort` in your
-`.github/cite.yml` or in the Action's `reasoning_effort` input. That bound
-then applies to every call, not only to the retry.
+always repeat. Unless you configured a cap, the first attempt gets 32768 output
+tokens. The file's review then gets up to two recoveries, both with reasoning
+held to a fixed allowance:
+
+1. The first has at most 8192 output tokens, because a runaway's reasoning length
+   tracks the budget it is handed rather than the size of the task.
+2. The second runs at temperature 0.5, so that it is not the same request a third
+   time. It gets the role's full cap if no attempt has had it yet, and at most
+   32768 tokens otherwise.
+
+A file that answers on the first recovery costs at most 40960 output tokens. A
+file that runs away on every attempt costs 172032 at the built-in cap, on one
+endpoint. If the first attempt's budget cuts an answer in half, or the provider
+rejects a recovery, Cite re-asks once at the full cap with nothing else
+changed, if no attempt has had that cap yet. An answer cut in half and then
+followed by runaways costs 204800 tokens. Re-asks for an unparseable answer or
+a missed deadline come on top. Cite never asks for more than the budget that
+role resolved to, so a role pinned below 8192 keeps the operator's own number.
+A cap you set yourself applies from the first attempt, and so does the full cap
+when a `fallback` chain or a pinned `reasoning_effort` is in force.
+
+Setting `reasoning_effort` yourself keeps your value, since Cite never
+overrides it. If the last recovery also runs long, Cite records the file as
+errored (`runaway_generation`) and the gate concludes `COULD_NOT_EVALUATE`, so
+a run never passes on a review that never happened. For a model that runs long
+every time, pin a `reasoning_effort` in your `.github/cite.yml` or in the
+Action's `reasoning_effort` input. That bound then applies to every call, and
+Cite then skips the recoveries.
 
 **When the budget is the problem, not the model.** A run whose calls stop just
 short of an answer, every time on the same kind of file, is a run whose model

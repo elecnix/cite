@@ -566,12 +566,15 @@ const (
 // how many tokens it burned, and how it ended. StartS is seconds since the
 // run started; attempts are 1-based.
 type CallEntry struct {
-	Unit         string  `json:"unit"` // triage | review | verify
-	Attempt      int     `json:"attempt"`
-	StartS       float64 `json:"start_s"`
-	DurationS    float64 `json:"duration_s"`
-	Outcome      string  `json:"outcome"`
-	Error        string  `json:"error,omitempty"`
+	Unit      string  `json:"unit"` // triage | review | verify
+	Attempt   int     `json:"attempt"`
+	StartS    float64 `json:"start_s"`
+	DurationS float64 `json:"duration_s"`
+	Outcome   string  `json:"outcome"`
+	Error     string  `json:"error,omitempty"`
+	// Temperature is what this call was sent with. It is absent at the
+	// pinned 0, and set on a review's last runaway recovery.
+	Temperature  float64 `json:"temperature,omitempty"`
 	InputTokens  int     `json:"input_tokens,omitempty"`
 	OutputTokens int     `json:"output_tokens,omitempty"`
 	// CostUSD is what the provider billed for this call, when it reports a

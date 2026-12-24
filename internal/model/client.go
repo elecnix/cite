@@ -48,6 +48,11 @@ const (
 // machinery can answer it.
 var ErrDeterministic = errors.New("deterministic failure")
 
+// ErrOutputTruncated is the deterministic failure of an answer that was being
+// written when the output cap cut it. It is terminal at the cap the caller is
+// allowed, and only a caller that asked for less than that can do better.
+var ErrOutputTruncated = fmt.Errorf("%w: output truncated at token cap (finish_reason=length)", ErrDeterministic)
+
 // ErrRunaway is returned when the provider produced NO answer at all: content
 // came back empty beside a reasoning trace, so the budget it was given went into
 // reasoning rather than into a review (RunawayGeneration is the test).
@@ -396,14 +401,14 @@ func (w chatCompletionsUsage) toUsage() Usage {
 // runaway, so a response carrying one never reaches this predicate; the
 // caller checks for it first. Reasoning presence is a model property, not a
 // runaway property: a gateway that puts the whole answer in the reasoning
-// field and reports empty content will be re-asked once and then reported as
+// field and reports empty content will be re-asked twice and then reported as
 // runaway_generation. That is a bounded, non-terminal cost, and it was the
 // terminal overflow before.
 //
 // A provider that refuses or filters a request also returns an empty answer,
 // and the caller cannot tell that case from a runaway without a second signal.
 // The cost of guessing wrong is bounded and stated here so the choice is
-// visible rather than implicit: one extra call from the file's own budget,
+// visible rather than implicit: two extra calls from the file's own budget,
 // followed by the same fail-closed outcome either way. Note also that the only
 // caller runs inside its finish_reason == "length" branch, and a refusal
 // normally ends with finish_reason == "stop" instead, which never reaches here
@@ -1147,7 +1152,7 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req CompletionRequest
 		// provoked them, which is the diagnostic the standalone file cannot
 		// give; it is additive, so a run that has not opted in is unchanged.
 		end(CaptureOutcomeHTTPError, "output truncated at the token cap (finish_reason=length)")
-		return nil, fmt.Errorf("%w: output truncated at token cap (finish_reason=length)", ErrDeterministic)
+		return nil, ErrOutputTruncated
 	}
 	return &CompletionResponse{
 		Text:         text,
