@@ -367,6 +367,7 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	s.Sources["model_api_key"] = src
 	s.FallbackModels, src = o.fallbackModels.resolve(given, strings.Join(cfg.FallbackModelIDs, ","))
 	s.Sources["fallback_model_ids"] = src
+	// "" because this setting has no config key.
 	s.ModelDisplayName, src = o.displayName.resolve(given, "")
 	s.Sources["model_display_name"] = src
 
@@ -463,6 +464,7 @@ func (o *operatorFlags) unloaded(given map[string]bool) *settings {
 	s.ModelID, _ = o.modelID.resolve(given, "")
 	s.ModelBaseURL, _ = o.modelBaseURL.resolve(given, "")
 	s.FallbackModels, _ = o.fallbackModels.resolve(given, "")
+	// "" because this setting has no config key.
 	s.ModelDisplayName, _ = o.displayName.resolve(given, "")
 	maskJobLog(s)
 	return s
