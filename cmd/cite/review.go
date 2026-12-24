@@ -64,7 +64,8 @@ func runReview(args []string) error {
 		// Fail closed and say why: substituting defaults would discard the
 		// whole roles block, including the timeouts an operator tuned.
 		cfgErr = fmt.Errorf("the configuration is invalid; refusing to fall back to defaults (the whole roles block, including explicit timeouts, would be silently discarded): %w", err)
-		st = &settings{}
+		// The display name and what the flags and variables name still hold.
+		st = op.unloaded(givenFlags(fs))
 	default:
 		return err
 	}
@@ -98,9 +99,7 @@ func runReview(args []string) error {
 		if err != nil {
 			return fmt.Errorf("review: %w", err)
 		}
-		if cfgErr == nil {
-			st.apply()
-		}
+		st.apply()
 		return reviewPR(*prSpec, st, cfgErr, *dryRun, *disabled, *toolFailureBlocks, mode, sink, reviewerID)
 	default:
 		fs.Usage()
@@ -883,8 +882,8 @@ func gateExit(v model.Verdict, opts gate.Options) error {
 }
 
 func concludeFailure(ctx context.Context, c *githubclient.Client, checkID int64, dryRun bool, gateOpts gate.Options, v model.Verdict, reason string) error {
-	reason = published.text(reason)
 	fmt.Printf("%s — %s\n", v, reason)
+	reason = published.failure(reason)
 	if !dryRun && checkID != 0 {
 		if err := c.ConcludeCheckRun(ctx, checkID, gate.Conclusion(v, gateOpts), "Cite could not evaluate", reason); err != nil {
 			return err

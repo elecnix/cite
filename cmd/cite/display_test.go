@@ -6,13 +6,17 @@ import (
 	"flag"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/elecnix/cite/internal/config"
 	"github.com/elecnix/cite/internal/gate"
 	"github.com/elecnix/cite/internal/githubclient"
 	"github.com/elecnix/cite/internal/model"
 	"github.com/elecnix/cite/internal/publisher"
+	"github.com/elecnix/cite/internal/reviewer"
+	"github.com/elecnix/cite/internal/scope"
 )
 
 const (
@@ -34,19 +38,74 @@ func applyModelSettings(t *testing.T, displayName string) string {
 	t.Setenv("GITHUB_ACTIONS", "true")
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	op := newOperatorFlags(fs, groupConfig|groupEndpoint)
-	st, err := op.resolve(givenFlags(fs))
+	var st *settings
+	var err error
+	out := captureStdout(t, func() { st, err = op.resolve(givenFlags(fs)) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := captureStdout(t, st.apply)
+	st.apply()
 	// The settings live for the life of the process; drop them after the test.
 	t.Cleanup(func() { (&settings{}).apply() })
 	return out
 }
 
-// publishedBodies runs the two writers that carry a run's error text to GitHub
-// and returns everything they sent, the state blob left out.
-func publishedBodies(t *testing.T) string {
+// gatewayFailure reviews one file against a gateway that answers every call
+// with a long 404 naming the model, and returns the record the gate judged.
+func gatewayFailure(t *testing.T, id string) *model.RunRecord {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + strings.Repeat("no route ", 16) + `"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	diff, err := scope.ParseUnifiedDiff("diff --git a/pkg/encoder.go b/pkg/encoder.go\n--- a/pkg/encoder.go\n+++ b/pkg/encoder.go\n@@ -1 +1 @@\n-a\n+b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := scope.ManifestFromDiff(diff)
+	cfg := config.Default()
+	r := reviewer.New(reviewer.Options{
+		Cfg:    cfg,
+		Client: &model.OpenAICompatClient{BaseURL: srv.URL + "/v1", APIKey: "k", Model: id},
+		Logger: func(string, ...any) {},
+	})
+	rec, err := r.Run(context.Background(), reviewer.Inputs{
+		Manifest:  manifest,
+		Diffs:     map[string]*scope.DiffFile{"pkg/encoder.go": diff.Files[0]},
+		PostImage: map[string][]byte{"pkg/encoder.go": []byte("b\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Coverage = scope.ComputeCoverage(rec.Files, len(manifest))
+	rec.Verdict, rec.VerdictReason = gate.Decide(rec, cfg, gate.Options{})
+	return rec
+}
+
+// unreachable is the record of a run whose gateway did not answer, carrying the
+// transport's own error, which names an address no setting does.
+func unreachable(t *testing.T, id string) *model.RunRecord {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	client := &model.OpenAICompatClient{BaseURL: srv.URL + "/v1", APIKey: "k", Model: id}
+	_, err := client.Complete(context.Background(), model.CompletionRequest{System: "s", User: "u"})
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("want a transport error naming the address, got %v", err)
+	}
+	rec := &model.RunRecord{
+		Samples:  1,
+		Coverage: model.Coverage{APIFiles: 1, Errored: 1},
+		Files:    []model.FileOutcome{{Path: "pkg/encoder.go", State: model.FileErrored, Reason: "model_error", Detail: err.Error()}},
+	}
+	rec.Verdict, rec.VerdictReason = gate.Decide(rec, config.Default(), gate.Options{})
+	return rec
+}
+
+// publishedBodies runs the writers that carry a run to GitHub and returns
+// everything they sent, the state blob left out.
+func publishedBodies(t *testing.T, rec *model.RunRecord) string {
 	t.Helper()
 	var sent strings.Builder
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +122,7 @@ func publishedBodies(t *testing.T) string {
 				sent.WriteString(line + "\n")
 			}
 		}
-		sent.WriteString(payload.Output.Summary + "\n")
+		sent.WriteString(payload.Output.Title + "\n" + payload.Output.Summary + "\n")
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`[]`))
@@ -74,52 +133,41 @@ func publishedBodies(t *testing.T) string {
 	}))
 	t.Cleanup(srv.Close)
 	c := githubclient.New("token", srv.URL, nil).WithRepo("o", "r")
-
-	cause := `HTTP 404: the endpoint at ` + privateBaseURL + ` does not serve model "` + privateModel +
-		`"; ` + privateFallback + ` failed too: dial tcp: lookup gateway.internal.example`
-	rec := &model.RunRecord{
-		Model:         privateModel,
-		HeadSHA:       "59a5c93",
-		Verdict:       model.VerdictCouldNotEvaluate,
-		VerdictReason: cause,
-		Files:         []model.FileOutcome{{Path: "a.go", State: model.FileErrored, Reason: cause}},
-	}
 	captureStdout(t, func() {
 		writeSticky(context.Background(), c, 7, stickyMarker, rec, publisher.DismissalLedger{}, nil, nil)
-		_ = concludeFailure(context.Background(), c, 1, false, gate.Options{}, model.VerdictCouldNotEvaluate, cause)
+		title, summary := checkRunPayload(rec, rec.Verdict, rec.VerdictReason)
+		_ = c.ConcludeCheckRun(context.Background(), 1, "failure", title, summary)
+		_ = concludeFailure(context.Background(), c, 1, false, gate.Options{}, model.VerdictCouldNotEvaluate,
+			"publish failed: "+privateBaseURL+" "+privateModel)
 	})
 	return sent.String()
 }
 
 // Issue #246: with a display name set, nothing Cite posts names the model or
-// the gateway that serves it.
+// the gateway that serves it, however the failure spells them.
 func TestModelDisplayNameReplacesModelIDOnPublicSurfaces(t *testing.T) {
-	applyModelSettings(t, "Team reviewer")
-	sent := publishedBodies(t)
-	for _, private := range []string{privateModel, privateFallback, "gateway.internal.example"} {
-		if strings.Contains(sent, private) {
-			t.Errorf("published text names %q:\n%s", private, sent)
-		}
-	}
-	if want := "Last run: Team reviewer on 59a5c93."; !strings.Contains(sent, want) {
-		t.Errorf("published text lacks %q:\n%s", want, sent)
-	}
-}
-
-// The check run of a completed review prints the model on its cost line.
-func TestModelDisplayNameOnTheCheckRunSummary(t *testing.T) {
-	applyModelSettings(t, "Team reviewer")
-	rec := &model.RunRecord{
-		Model:        privateModel,
-		Usage:        model.Usage{InputTokens: 10},
-		ContextError: privateModel + " timed out",
-	}
-	_, summary := checkRunPayload(rec, model.VerdictPass, "ok")
-	if strings.Contains(summary, privateModel) || !strings.Contains(summary, "· Team reviewer ·") {
-		t.Errorf("check run summary:\n%s", summary)
-	}
-	if rec.Model != privateModel {
-		t.Errorf("the run record lost the real model id: %q", rec.Model)
+	long := "vendor/" + strings.Repeat("internal-model-x-", 6)
+	for name, run := range map[string]func(*testing.T, string) *model.RunRecord{"long 404": gatewayFailure, "connection refused": unreachable} {
+		t.Run(name, func(t *testing.T) {
+			applyModelSettings(t, "Team reviewer")
+			rec := run(t, long)
+			rec.ContextError = privateModel + " timed out"
+			rec.Usage.InputTokens = 10
+			sent := publishedBodies(t, rec)
+			for _, private := range []string{"internal-mo", "127.0.0.1", "gateway.internal"} {
+				if strings.Contains(sent, private) {
+					t.Errorf("published text names %q:\n%s", private, sent)
+				}
+			}
+			for _, want := range []string{"Last run: Team reviewer on", "· Team reviewer ·", "pkg/encoder.go (", withheld} {
+				if !strings.Contains(sent, want) {
+					t.Errorf("published text lacks %q:\n%s", want, sent)
+				}
+			}
+			if rec.Model != long || rec.Files[0].Detail == "" {
+				t.Errorf("the run record lost the real id or the error: %+v", rec)
+			}
+		})
 	}
 }
 
@@ -133,13 +181,48 @@ func TestModelDisplayNameMasksTheJobLog(t *testing.T) {
 	}
 }
 
+// Ids the configuration names are masked too, and a configuration that does not
+// load leaves the variables' ids private.
+func TestModelDisplayNameMasksConfiguredAndUnloadedIDs(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	s := &settings{ModelDisplayName: "Team reviewer", Config: &config.Loaded{Config: config.Default()}}
+	s.Config.Config.Fallback = []string{privateFallback}
+	s.Config.Config.Roles = map[model.Role]config.RoleSpec{model.RoleContext: {Model: privateModel}}
+	out := captureStdout(t, func() { maskJobLog(s) })
+	for _, private := range []string{privateModel, privateFallback} {
+		if !strings.Contains(out, "::add-mask::"+private+"\n") {
+			t.Errorf("no mask for %q in:\n%s", private, out)
+		}
+	}
+	t.Setenv("MODEL_ID", privateModel)
+	t.Setenv("CITE_MODEL_DISPLAY_NAME", "Team reviewer")
+	fs := flag.NewFlagSet("review", flag.ContinueOnError)
+	op := newOperatorFlags(fs, groupEndpoint)
+	var st *settings
+	out = captureStdout(t, func() { st = op.unloaded(nil) })
+	if st.ModelDisplayName == "" || !strings.Contains(out, "::add-mask::"+privateModel+"\n") {
+		t.Errorf("unloaded settings: %+v, output %q", st, out)
+	}
+}
+
+func TestActionPassesModelDisplayName(t *testing.T) {
+	action, err := os.ReadFile("../../action.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "CITE_MODEL_DISPLAY_NAME: ${{ inputs.model_display_name }}"; !strings.Contains(string(action), want) {
+		t.Errorf("action.yml lacks %q", want)
+	}
+}
+
 // A repository that sets no display name sees no change.
 func TestNoModelDisplayNameChangesNothing(t *testing.T) {
 	if out := applyModelSettings(t, ""); out != "" {
 		t.Errorf("unexpected output without a display name:\n%s", out)
 	}
-	sent := publishedBodies(t)
-	for _, want := range []string{"Last run: " + privateModel + " on 59a5c93.", privateBaseURL} {
+	rec := gatewayFailure(t, privateModel)
+	sent := publishedBodies(t, rec)
+	for _, want := range []string{"Last run: " + privateModel + " on", rec.Files[0].Detail, "publish failed: " + privateBaseURL} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("published text lacks %q:\n%s", want, sent)
 		}

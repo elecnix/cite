@@ -98,14 +98,14 @@ the field keeps that requirement when the action passes its own default-off
 input.
 
 `--model-display-name`, which the action takes as `model_display_name`, is a name
-for a model whose id you do not want published. Cite posts the name in place of the
-model id in the pull request comment and the check run. In posted errors it
-writes `the model endpoint` in place of an endpoint address.
+for a model whose id you do not want published. Cite posts the name in place of
+the model id in the pull request comment and the check run, and posts no error
+text there. A failure keeps its class, such as `model_error`, and the error stays
+in the job log.
 
-In
-GitHub Actions it also asks the runner to mask every model id and endpoint in the
-rest of the job log. Calls, cost lookup and the run record keep the real id. With
-no name set, nothing changes. See
+In GitHub Actions, Cite also asks the runner to mask every model id and endpoint
+in the rest of the job log. Calls, cost lookup and the run record keep the real
+id. With no name set, nothing changes. See
 [security.md](security.md#keeping-a-model-id-private) for what the name does not
 cover.
 

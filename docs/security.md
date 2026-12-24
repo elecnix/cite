@@ -298,9 +298,10 @@ Anyone with read access to the repository can download these artifacts. Turn the
 `.github/cite.yml` is as public as that file.
 
 Review findings are model-written
-and Cite posts them as they are, so it does not rewrite a model that names
-itself. Nor does it rewrite a different model name that a provider puts in its
-own error text.
+and Cite posts them as they are, their titles in the verdict too, so it does
+not rewrite a model that names itself. Nor does it rewrite a different model name that a provider puts in its
+own error text. A connection error there can also show an IP address, which Cite
+cannot mask ahead of time.
 
 ## What Cite never has
 

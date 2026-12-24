@@ -349,18 +349,12 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	}
 	s.Config = loaded
 	s.Files = loaded.Read
-	for _, p := range loaded.Read {
-		logToStderr("config %s read", p)
-	}
-	for _, p := range loaded.Missing {
-		logToStderr("config %s not found", p)
-	}
-	for _, o := range loaded.Overrides {
-		logToStderr("config override: %s", o)
-	}
-	if len(loaded.Read) == 0 {
-		logToStderr("no configuration file found; using built-in defaults")
-	}
+	// On return, when every value is resolved: the masks go out before the
+	// first line that can name a model id.
+	defer func() {
+		maskJobLog(s)
+		logLoaded(loaded)
+	}()
 	cfg := loaded.Config
 
 	var src string
@@ -445,6 +439,34 @@ func (o *operatorFlags) resolve(given map[string]bool) (*settings, error) {
 	return s, nil
 }
 
+// logLoaded says which configuration files the run read.
+func logLoaded(loaded *config.Loaded) {
+	for _, p := range loaded.Read {
+		logToStderr("config %s read", p)
+	}
+	for _, p := range loaded.Missing {
+		logToStderr("config %s not found", p)
+	}
+	for _, o := range loaded.Overrides {
+		logToStderr("config override: %s", o)
+	}
+	if len(loaded.Read) == 0 {
+		logToStderr("no configuration file found; using built-in defaults")
+	}
+}
+
+// unloaded is the settings of a run whose configuration did not load: what the
+// flags and variables say about the model, so that stays private all the same.
+func (o *operatorFlags) unloaded(given map[string]bool) *settings {
+	s := &settings{}
+	s.ModelID, _ = o.modelID.resolve(given, "")
+	s.ModelBaseURL, _ = o.modelBaseURL.resolve(given, "")
+	s.FallbackModels, _ = o.fallbackModels.resolve(given, "")
+	s.ModelDisplayName, _ = o.displayName.resolve(given, "")
+	maskJobLog(s)
+	return s
+}
+
 // cfg is the merged configuration, or nil when the load failed. Every reader
 // goes through here, so no site has to guess whether Config is set.
 func (s *settings) cfg() *config.Config {
@@ -455,11 +477,9 @@ func (s *settings) cfg() *config.Config {
 }
 
 // apply installs the settings that live for the life of the process: the
-// redaction of public surfaces, the debug surface and the wire capture. It runs
-// before anything prints a model id.
+// redaction of public surfaces, the debug surface and the wire capture.
 func (s *settings) apply() {
 	published = newRedaction(s)
-	published.maskJobLog()
 	model.SetDiagnostics(model.Diagnostics{Debug: s.Debug, TruncatedOut: s.TruncatedOut})
 	model.SetActiveCapture(model.CaptureFromSettings(model.CaptureSettings{
 		On:       s.CaptureWire,
