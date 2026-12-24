@@ -3,6 +3,7 @@ package githubclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -96,7 +97,7 @@ func TestCreateReviewEventIsComment(t *testing.T) {
 		w.WriteHeader(200)
 		fmt.Fprint(w, `{"id": 5}`)
 	}))
-	err := c.CreateReview(context.Background(), 7, "Two findings.", []ReviewComment{
+	err := c.CreateReview(context.Background(), 7, "head-sha", "Two findings.", []ReviewComment{
 		{Path: "a.go", StartLine: 3, Line: 5, Side: "RIGHT", Body: "off-by-one"},
 		{Path: "b.go", Line: 2, Body: "unused var"},
 	})
@@ -107,6 +108,9 @@ func TestCreateReviewEventIsComment(t *testing.T) {
 	// Hard requirement §10: blocking lives in the check run or nowhere.
 	if m["event"] != "COMMENT" {
 		t.Errorf("event = %v, want COMMENT (never REQUEST_CHANGES)", m["event"])
+	}
+	if m["commit_id"] != "head-sha" {
+		t.Errorf("commit_id = %v, want the reviewed head", m["commit_id"])
 	}
 	if m["body"] != "Two findings." {
 		t.Errorf("body = %v", m["body"])
@@ -127,6 +131,10 @@ func TestCreateReviewEventIsComment(t *testing.T) {
 // comments with a 422, like GitHub does for one unanchorable line.
 func failing422Handler(t *testing.T, maxComments int, seen *[]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // is the reviewed commit still the head?
+			fmt.Fprint(w, `{"number":7,"head":{"sha":"head-sha"}}`)
+			return
+		}
 		raw := readBody(r)
 		*seen = append(*seen, raw)
 		m := decodeBody(t, raw)
@@ -150,7 +158,7 @@ func TestCreateReviewBisectsOn422(t *testing.T) {
 		{Path: "c.go", Line: 3, Body: "finding three"},
 		{Path: "d.go", Line: 99, Body: "finding four"}, // the unanchorable one
 	}
-	if err := c.CreateReview(context.Background(), 7, "Review body.", comments); err != nil {
+	if err := c.CreateReview(context.Background(), 7, "head-sha", "Review body.", comments); err != nil {
 		t.Fatal(err)
 	}
 	// Bisect halving: 4 -> 2 -> 1 attempts, then success with one comment.
@@ -191,12 +199,15 @@ func TestCreateReviewAllDemotedFallsBackToBodyOnly(t *testing.T) {
 	comments := []ReviewComment{
 		{Path: "a.go", Line: 1, Body: "only finding"},
 	}
-	if err := c.CreateReview(context.Background(), 7, "Body.", comments); err != nil {
+	if err := c.CreateReview(context.Background(), 7, "head-sha", "Body.", comments); err != nil {
 		t.Fatal(err)
 	}
 	var last map[string]any
 	for _, raw := range seen {
 		last = decodeBody(t, raw)
+	}
+	if last["commit_id"] != "head-sha" {
+		t.Errorf("commit_id = %v, want the reviewed head on a body-only review too", last["commit_id"])
 	}
 	if _, has := last["comments"]; has {
 		t.Errorf("body-only review must omit comments: %v", last)
@@ -209,16 +220,81 @@ func TestCreateReviewAllDemotedFallsBackToBodyOnly(t *testing.T) {
 
 func TestCreateReviewBodyOnlyFailureReturnsError(t *testing.T) {
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"number":7,"head":{"sha":"head-sha"}}`)
+			return
+		}
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		fmt.Fprint(w, `{"message":"Validation Failed"}`)
 	}))
-	err := c.CreateReview(context.Background(), 7, "Body.", nil)
+	err := c.CreateReview(context.Background(), 7, "head-sha", "Body.", nil)
 	if err == nil {
 		t.Fatal("body-only failure must surface, never vanish")
 	}
 	apiErr, ok := err.(*APIError)
 	if !ok || apiErr.StatusCode != 422 {
 		t.Fatalf("err = %#v", err)
+	}
+}
+
+// A 422 has two causes. One bad line is bisected away; a commit that left the
+// pull request must not demote every comment into the body of another review.
+func TestCreateReviewOn422WhenTheHeadMoved(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		compare    string // the compare API's status; "" answers 404, "500" fails
+		wantPosted bool
+		wantGone   bool
+	}{
+		{"an older commit still in the pull request is bisected", "ahead", true, false},
+		{"a force push replaced the commit", "diverged", false, true},
+		{"the branch was reset behind the commit", "behind", false, true},
+		{"GitHub no longer has the commit", "", false, true},
+		{"the comparison failed", "500", false, false},
+	} {
+		for _, comments := range [][]ReviewComment{
+			{{Path: "a.go", Line: 1, Body: "one"}, {Path: "a.go", Line: 99, Body: "two"}},
+			nil,
+		} {
+			if tc.wantPosted && comments == nil {
+				continue // nothing to bisect
+			}
+			t.Run(fmt.Sprintf("%s/%d comments", tc.name, len(comments)), func(t *testing.T) {
+				posts, posted := 0, false
+				c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case strings.Contains(r.URL.Path, "/compare/") && tc.compare == "":
+						w.WriteHeader(http.StatusNotFound)
+					case strings.Contains(r.URL.Path, "/compare/") && tc.compare == "500":
+						w.WriteHeader(http.StatusInternalServerError)
+					case strings.Contains(r.URL.Path, "/compare/old-sha...new-sha"):
+						fmt.Fprintf(w, `{"status":%q}`, tc.compare)
+					case r.Method == http.MethodGet:
+						fmt.Fprint(w, `{"number":7,"head":{"sha":"new-sha"}}`)
+					default:
+						posts++
+						cs, _ := decodeBody(t, readBody(r))["comments"].([]any)
+						if tc.wantPosted && len(cs) < 2 {
+							posted = true
+							fmt.Fprint(w, `{"id":6}`)
+							return
+						}
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						fmt.Fprint(w, `{"message":"Validation Failed"}`)
+					}
+				}))
+				err := c.CreateReview(context.Background(), 7, "old-sha", "Body.", comments)
+				if posted != tc.wantPosted || (err == nil) != tc.wantPosted {
+					t.Errorf("posted=%v err=%v, want posted=%v", posted, err, tc.wantPosted)
+				}
+				if errors.Is(err, ErrReviewedCommitGone) != tc.wantGone {
+					t.Errorf("err = %v, want ErrReviewedCommitGone: %v", err, tc.wantGone)
+				}
+				if !tc.wantPosted && posts != 1 {
+					t.Errorf("tried %d reviews, want 1: a refused commit is not a bad anchor", posts)
+				}
+			})
+		}
 	}
 }
 

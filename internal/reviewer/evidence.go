@@ -92,6 +92,26 @@ func matchCascade(e model.Evidence, lines []string, n *normalizer) (model.Eviden
 	return model.EvidenceFailed, errNoMatch
 }
 
+// AnyQuoteMatches reports whether the cascade that accepts a fresh finding's
+// evidence finds any of these quotes in content, on whatever line it now sits.
+// The lines are cut where the reviewer cuts them, so a quote accepted in a
+// review of this content always matches here. A quote found at several sites is
+// present, not absent.
+func AnyQuoteMatches(content []byte, evidence []model.Evidence) bool {
+	lines := splitLines(content)
+	if len(lines) > maxFileLines {
+		lines = lines[:maxFileLines]
+	}
+	n := newNormalizer(lines)
+	for _, e := range evidence {
+		e.Line = 0 // search every line
+		if _, err := matchCascade(e, lines, n); err == nil || errors.Is(err, errAmbiguous) {
+			return true
+		}
+	}
+	return false
+}
+
 // matchSites returns the indices of lines where f holds.
 func matchSites(lines []string, f func(string) bool) []int {
 	var out []int

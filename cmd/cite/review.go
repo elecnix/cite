@@ -540,6 +540,16 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 	if err != nil {
 		return err
 	}
+	// The file list always describes the newest head, and everything else in
+	// this run is read at pr.HeadSHA. A push between the two would mix two
+	// commits into one review (issue #237), so the run stops here; the push
+	// starts a run of its own.
+	if now, err := c.GetPR(ctx, num); err != nil {
+		return concludeFailure(ctx, c, checkID, dryRun, gateOpts, model.VerdictCouldNotEvaluate, "re-reading the pull request's head: "+err.Error())
+	} else if now.HeadSHA != pr.HeadSHA {
+		return concludeFailure(ctx, c, checkID, dryRun, gateOpts, model.VerdictCouldNotEvaluate,
+			fmt.Sprintf("the head moved from %.7s to %.7s while the changed files were listed", pr.HeadSHA, now.HeadSHA))
+	}
 	mergeBase, err := c.GetMergeBase(ctx, pr.BaseRef, pr.HeadSHA)
 	if err != nil {
 		return err
@@ -642,8 +652,10 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 	var prevState *stickyState
 	deltaOK := false
 	unchanged := map[string]bool{}
+	var staleDrops []model.DropEntry
 	if !reportMode {
 		prevState = readSticky(ctx, c, num, stickyMarkerFor(reviewerID), pr.AuthorLogin)
+		staleDrops = forgetStaleFiles(prevState, extras, post)
 		deltaOK = deltaBasisHolds(ctx, c, prevState, pr.HeadSHA, mergeBase)
 		if deltaOK {
 			unchanged = unchangedFiles(entries, extras, prevState)
@@ -700,6 +712,7 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 	rec.BaseSHA = pr.BaseSHA
 	rec.MergeBaseSHA = mergeBase
 	rec.Coverage = scope.ComputeCoverage(rec.Files, len(entries))
+	rec.Drops = append(rec.Drops, staleDrops...)
 
 	// Budget first; reconciliation against live threads follows unless in
 	// report mode. Report mode has no sticky state and no live threads: all
@@ -769,7 +782,16 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 				reviewedOK[fo.Path] = true
 			}
 		}
+		unread := map[string]bool{}
+		for _, e := range entries {
+			if _, ok := post[e.Path]; !ok && e.Status != "D" {
+				unread[e.Path] = true
+			}
+		}
 		spanGone := func(t publisher.LiveThread) bool {
+			if unread[t.Path] {
+				return false // the file exists; only the read failed
+			}
 			return spanGoneFor(threadData[t.ID], post)(t)
 		}
 		plan = publisher.Reconcile(rec.Findings, live, ledger, publisher.ReconcileOptions{
@@ -812,8 +834,12 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 		}
 	} else if !dryRun {
 		if body != "" || len(comments) > 0 {
-			if err := c.CreateReview(ctx, num, body, comments); err != nil {
+			if err := c.CreateReview(ctx, num, pr.HeadSHA, body, comments); err != nil {
 				logToStderr("review posting failed: %v", err)
+				if verdict == model.VerdictPass {
+					// The notes never reached a reader, so this is not a pass.
+					verdict = model.VerdictCouldNotEvaluate
+				}
 				return concludeFailure(ctx, c, checkID, dryRun, gateOpts, verdict, "publish failed: "+err.Error())
 			}
 		} else {
@@ -843,7 +869,7 @@ func reviewPR(spec string, st *settings, cfgErr error, dryRun, disabled, toolFai
 				_ = c.MinimizeComment(ctx, t.ID)
 			}
 		}
-		writeSticky(ctx, c, num, stickyMarkerFor(reviewerID), rec, ledger, completedSHAs(rec.Files, curSHAs), standingFindings(rec.Findings, plan))
+		writeSticky(ctx, c, num, stickyMarkerFor(reviewerID), rec, ledger, completedSHAs(rec.Files, reviewedSHAs(curSHAs, post)), standingFindings(rec.Findings, plan))
 		postContextComment(ctx, c, num, reviewerID, ctxOutcome, false)
 	} else {
 		fmt.Printf("dry-run: would post %d comment(s), resolve %d thread(s), minimise %d\n",
@@ -1087,6 +1113,59 @@ func unchangedFiles(entries []scope.ManifestEntry, extras map[string]githubclien
 	}
 	if len(out) > 0 {
 		logToStderr("delta: %d of %d files are unchanged since a completed review and carry their findings forward", len(out), len(entries))
+	}
+	return out
+}
+
+// forgetStaleFiles compares the saved findings with the head. A file's saved
+// blob SHA says that the saved findings describe that blob. When the SHA still
+// matches the head but the head's text no longer holds anything a finding
+// quoted, the two disagree and the saved entry is wrong (issue #237). The
+// finding is dropped, and the file's SHA is removed from the state so the file
+// is reviewed again: a finding never disappears without a new review.
+//
+// A file is left alone unless the content read is the head's blob, byte for
+// byte: GitHub answers a file over 1 MB with an empty body, and nothing can be
+// called gone from that.
+func forgetStaleFiles(prev *stickyState, extras map[string]githubclient.FileExtra, post map[string][]byte) []model.DropEntry {
+	var drops []model.DropEntry
+	stale := map[string]bool{}
+	for i := range prev.Findings {
+		tf := &prev.Findings[i]
+		sha := extras[tf.Path].BlobSHA
+		content, read := post[tf.Path]
+		if !read || prev.BlobSHAs[tf.Path] != sha || gitBlobSHA(content) != sha {
+			continue
+		}
+		if !spanGoneFor(tf, post)(publisher.LiveThread{}) {
+			continue
+		}
+		stale[tf.Path] = true
+		drops = append(drops, model.DropEntry{
+			Path:     tf.Path,
+			Category: tf.Category,
+			Title:    tf.Title,
+			Reason:   model.DropQuoteGone,
+			Detail:   "the text this earlier finding quotes is not in the file at the current head; the file is reviewed again",
+		})
+	}
+	for path := range stale {
+		delete(prev.BlobSHAs, path)
+	}
+	return drops
+}
+
+// reviewedSHAs keeps the blob SHAs that name the content this run read. The
+// content is read at the head the run started from, and the SHAs come from the
+// pull request's live file list, so the two can name different versions of a
+// file. Recording such a pair would carry one version's findings onto the other
+// (issue #237).
+func reviewedSHAs(listed map[string]string, post map[string][]byte) map[string]string {
+	out := map[string]string{}
+	for path, sha := range listed {
+		if content, read := post[path]; read && gitBlobSHA(content) == sha {
+			out[path] = sha
+		}
 	}
 	return out
 }

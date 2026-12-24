@@ -17,6 +17,7 @@ import (
 	"github.com/elecnix/cite/internal/instructions"
 	"github.com/elecnix/cite/internal/model"
 	"github.com/elecnix/cite/internal/publisher"
+	"github.com/elecnix/cite/internal/reviewer"
 	"github.com/elecnix/cite/internal/scope"
 )
 
@@ -108,6 +109,11 @@ func registerThreadText(threads []publisher.LiveThread, data map[int64]*threadFi
 // callers differ only in polarity and in how they aggregate several quotes,
 // and never in whether the same span counts as surviving.
 //
+// scope.EvidenceGone does not read an elided quote ("a ... b") or a
+// non-breaking space the way the reviewer does, so text the reviewer accepted
+// as evidence could count as gone while it still stands. The reviewer's own
+// matcher therefore has to miss every quote too.
+//
 // The two guards keep main's order, which is the order that makes "nothing to
 // verify" beat "the file is gone": a finding with no evidence has nothing to
 // check against the file, so it fails toward keeping the thread whatever the
@@ -123,7 +129,7 @@ func spanGoneFor(data *threadFinding, post map[string][]byte) func(publisher.Liv
 		if !ok {
 			return true // the whole file is gone
 		}
-		return scope.EvidenceGone(content, data.Evidence)
+		return scope.EvidenceGone(content, data.Evidence) && !reviewer.AnyQuoteMatches(content, data.Evidence)
 	}
 }
 
