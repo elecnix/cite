@@ -95,6 +95,7 @@ func unreachable(t *testing.T, id string) *model.RunRecord {
 		t.Fatalf("want a transport error naming the address, got %v", err)
 	}
 	rec := &model.RunRecord{
+		Model:    id,
 		Samples:  1,
 		Coverage: model.Coverage{APIFiles: 1, Errored: 1},
 		Files:    []model.FileOutcome{{Path: "pkg/encoder.go", State: model.FileErrored, Reason: "model_error", Detail: err.Error()}},
