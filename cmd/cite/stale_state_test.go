@@ -70,7 +70,7 @@ func TestSavedFindingStaysUnlessItsQuoteIsProvenGone(t *testing.T) {
 		{"the quote is elided", badData, `"id": 7 ... pending_review_by_nobody`, map[string][]byte{"data.json": []byte(badData)}},
 		{"the file has a non-breaking space", nbsp, badQuote, map[string][]byte{"data.json": []byte(nbsp)}},
 		{"the file could not be read", goodData, badQuote, map[string][]byte{}},
-		{"the content is not the head's blob", goodData, badQuote, map[string][]byte{"data.json": {}}},
+		{"the file came back empty", goodData, badQuote, map[string][]byte{"data.json": {}}},
 		{"the quote is only punctuation", goodData, "***", map[string][]byte{"data.json": []byte(goodData)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
