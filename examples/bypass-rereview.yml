@@ -40,8 +40,28 @@ jobs:
             *) echo "unsupported runner arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
           esac
           url="https://github.com/elecnix/cite/releases/download/${CITE_VERSION}/cite-linux-${arch}"
-          curl -fsSL --retry 3 -o /usr/local/bin/cite "$url"
-          chmod +x /usr/local/bin/cite
+          bin=/usr/local/bin/cite
+          # GitHub can refuse a download for a minute, also with statuses that
+          # `curl --retry` gives up on, such as 618. Try up to seven times in
+          # three minutes, but only once when the answer is final, like a 404.
+          last=7
+          for try in 1 2 3 4 5 6 7; do
+            status="$(curl -fsSL --connect-timeout 10 --speed-limit 1 --speed-time 30 \
+              --max-time "$((180 - SECONDS))" -w '%{http_code}' -o "$bin" "$url")" && break
+            rc=$?
+            rm -f "$bin" || true
+            case "$rc/$status" in
+              2/* | 3/* | 23/* | 126/* | 127/*) last=$try ;; # curl cannot run or write
+              */400 | */401 | */404 | */405 | */410 | */451) last=$try ;;
+            esac
+            if [ "$try" -ge "$last" ] || [ "$SECONDS" -ge 160 ]; then
+              echo "::error::Could not download Cite after $try attempt(s) (HTTP $status, curl exit $rc): $url"
+              exit 1
+            fi
+            echo "Download attempt $try failed (HTTP $status, curl exit $rc); trying again in 15 seconds."
+            sleep 15
+          done
+          chmod +x "$bin"
 
       - name: Re-review bypassed merges
         shell: bash
