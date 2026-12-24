@@ -108,7 +108,11 @@ inputs:
     description: >
       Output-token budget for each review call, reasoning included. Leave it
       empty to keep roles.review.max_output_tokens from .github/cite.yml,
-      which defaults to 131072. Set it when the model thinks past that budget
+      which defaults to 131072. While nothing sets a budget, the first call
+      for a file gets 32768, and Cite goes up to 131072 only for a file that
+      needs it; a fallback chain or a reasoning_effort other than "none" gives
+      the first call the full budget. A budget you set here applies from the
+      first call. Set it when the model thinks past the default
       and Cite reports COULD_NOT_EVALUATE: providers that bill reasoning
       tokens against max_tokens spend one budget on thinking and answering, so
       a review whose budget goes to reasoning has no answer left. Raising the
