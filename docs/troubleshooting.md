@@ -323,7 +323,7 @@ A file that answers on the first recovery costs at most 40960 output tokens. A
 file that runs away on every attempt costs 172032 at the built-in cap, on one
 endpoint. If the first attempt's budget cuts an answer in half, or the provider
 rejects a recovery, Cite re-asks once at the full cap with nothing else
-changed. An answer cut in half and then followed by runaways costs 204800 tokens.
+changed, if no attempt has had that cap yet. An answer cut in half and then followed by runaways costs 204800 tokens.
 Re-asks for an unparseable answer or a missed deadline come on top. Cite never asks for more than the budget that role resolved
 to, so a role pinned below 8192 keeps the operator's own number. A cap you set
 yourself applies from the first attempt, and so does the full cap when a
