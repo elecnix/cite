@@ -1125,8 +1125,7 @@ func unchangedFiles(entries []scope.ManifestEntry, extras map[string]githubclien
 // is reviewed again: a finding never disappears without a new review.
 //
 // A file is left alone unless the content read is the head's blob, byte for
-// byte: GitHub answers a file over 1 MB with an empty body, and nothing can be
-// called gone from that.
+// byte.
 func forgetStaleFiles(prev *stickyState, extras map[string]githubclient.FileExtra, post map[string][]byte) []model.DropEntry {
 	var drops []model.DropEntry
 	stale := map[string]bool{}
