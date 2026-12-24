@@ -950,24 +950,24 @@ func (r *Reviewer) reviewFile(ctx context.Context, in *Inputs, rec *model.RunRec
 			call = recovery.apply(req)
 			recovery = nil
 		}
-		fullCapTried = fullCapTried || call.MaxOutputTokens >= maxTokens
 		// Only the first attempt runs on the smaller first budget. Every
 		// later re-ask goes out at the cap the role resolved to.
 		req.MaxOutputTokens = maxTokens
 		resp, err := r.completeWithRetry(ctx, unitReview, call, timeout)
+		// An endpoint can refuse the recovery itself, such as one that does
+		// not take reasoning_effort. That call never had its budget.
+		rejected := recovering && errors.Is(err, model.ErrDeterministic) && !errors.Is(err, model.ErrOutputTruncated)
+		fullCapTried = fullCapTried || !rejected && call.MaxOutputTokens >= maxTokens
 		if err != nil {
 			// An answer cut off by a budget below the role's cap is not the
 			// terminal overflow: more room holds it.
 			cutShort := errors.Is(err, model.ErrOutputTruncated) && call.MaxOutputTokens < maxTokens
-			// An endpoint can refuse the recovery itself, such as one that
-			// does not take reasoning_effort. It would refuse the next one too.
-			rejected := recovering && errors.Is(err, model.ErrDeterministic) && !errors.Is(err, model.ErrOutputTruncated)
 			if fullCapReask && !fullCapTried && (rejected || cutShort && !recovering) {
 				fullCapReask = false
 				why := "the answer did not fit the first attempt's budget"
 				if rejected {
 					why = fmt.Sprintf("the provider rejected the recovery (%v)", err)
-					recoveries = maxRunawayRecoveries
+					recoveries = maxRunawayRecoveries // it would refuse the next one too
 				}
 				spent++
 				r.noteReask()

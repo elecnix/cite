@@ -176,11 +176,22 @@ func TestOverflowOfTheFullBudgetStaysTerminal(t *testing.T) {
 // A recovery that starts its answer and overflows its small budget has stopped
 // running away, so the next recovery, which has more room, is worth its call.
 func TestRecoveryAnswerCutShortGetsTheNextRecovery(t *testing.T) {
-	rec, calls, _ := reviewCallsAgainst(t, withReviewCap(65536),
-		runawayMarker, truncatedMarker, completion(reviewJSON2("a.go")))
-	wantOneReviewed(t, rec)
-	if len(calls) != 3 || calls[2].budget != firstReviewBudget {
-		t.Fatalf("review calls = %v, want a third one at %d", calls, firstReviewBudget)
+	for _, tc := range []struct {
+		name  string
+		setup func(*Options)
+		last  int
+	}{
+		{"configured cap", withReviewCap(65536), firstReviewBudget},
+		{"built-in cap", nil, config.DefaultReviewMaxOutputTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, calls, _ := reviewCallsAgainst(t, tc.setup,
+				runawayMarker, truncatedMarker, completion(reviewJSON2("a.go")))
+			wantOneReviewed(t, rec)
+			if want := (sentCall{tc.last, recoveryReasoningEffort, lastRecoveryTemperature}); len(calls) != 3 || calls[2] != want {
+				t.Fatalf("review calls = %v, want a third one %v", calls, want)
+			}
+		})
 	}
 }
 
@@ -224,6 +235,17 @@ func TestRejectedRecoveryFallsBackToTheFullBudget(t *testing.T) {
 		}
 		wantCalls(t, calls, want)
 	})
+}
+
+// A second recovery the endpoint refuses asked for the full cap and never had
+// it, so the review still goes out once as configured.
+func TestRejectedSecondRecoveryStillReachesTheFullBudget(t *testing.T) {
+	rec, calls, _ := reviewCallsAgainst(t, nil,
+		runawayMarker, runawayMarker, rejectedMarker, completion(reviewJSON2("a.go")))
+	wantOneReviewed(t, rec)
+	if want := (sentCall{config.DefaultReviewMaxOutputTokens, "", 0}); len(calls) != 4 || calls[3] != want {
+		t.Fatalf("review calls = %v, want a fourth one %v", calls, want)
+	}
 }
 
 // A re-ask that already had the full cap counts: the last recovery must not pay
