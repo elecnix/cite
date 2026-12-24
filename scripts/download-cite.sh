@@ -121,6 +121,10 @@ retries="$(knob CITE_DOWNLOAD_ATTEMPTS 6)"
 backoff="$(knob CITE_DOWNLOAD_BACKOFF 15)"
 max_time="$(knob CITE_DOWNLOAD_MAX_TIME 180)"
 connect_timeout="${CITE_DOWNLOAD_CONNECT_TIMEOUT:-10}"
+if ! [[ "$connect_timeout" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "cite: CITE_DOWNLOAD_CONNECT_TIMEOUT is '$connect_timeout', which is not a number." >&2
+  exit 1
+fi
 
 # The version and URL are printed before the download so a failed fetch is
 # diagnosable from the log alone: which version, which platform, which URL.
@@ -173,8 +177,10 @@ while :; do
   # Wait longer when the server asks for it. Redirects leave several header
   # blocks, and only the last one answers for this failure.
   wait_for="$backoff"
+  # It is only a hint, so failing to read it never ends the loop.
   asked="$(awk '/^HTTP\// { v = "" }
-    tolower($1) == "retry-after:" { v = $2 } END { print v }' "$headers" | tr -d '\r')"
+    tolower($0) ~ /^retry-after:/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v) }
+    END { print v }' "$headers" | tr -d '\r')" || asked=""
   if [[ "$asked" =~ ^[0-9]+$ ]] && [ "$((10#$asked))" -gt "$wait_for" ]; then
     wait_for="$((10#$asked))"
   fi

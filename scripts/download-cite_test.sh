@@ -188,7 +188,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = b"real binary\n" if code == 200 else b"refused\n"
         self.send_response(code)
         if code != 200 and self.path.startswith("/asked-to-wait/"):
-            self.send_header("Retry-After", "40")
+            self._headers_buffer.append(b"Retry-After:40\r\n")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -345,6 +345,19 @@ assert_eq "Retry-After is honored over a shorter backoff" "40" "$(cat "$SLEEP_LO
 out="$(CITE_DOWNLOAD_CONNECT_TIMEOUT=2.5 CURL_TIMES=0 run -)"; status=$?
 assert_eq "a fractional connect timeout: exit status" 0 "$status"
 assert_contains "a fractional connect timeout is passed on" "--connect-timeout 2.5" "$(cat "$args")"
+
+out="$(CITE_DOWNLOAD_CONNECT_TIMEOUT=soon run -)"; status=$?
+assert_eq "a non-numeric connect timeout is refused" 1 "$status"
+assert_contains "a non-numeric connect timeout is named" "CITE_DOWNLOAD_CONNECT_TIMEOUT is 'soon'" "$out"
+assert_eq "a non-numeric connect timeout makes no request" 0 "$(requests)"
+
+# Retry-After is only a hint: an image without a working awk still retries.
+mkdir -p "$work/no-awk"
+printf '#!/bin/sh\nexit 127\n' > "$work/no-awk/awk"
+chmod +x "$work/no-awk/awk"
+out="$(PATH="$work/no-awk:$PATH" CITE_DOWNLOAD_BACKOFF=0 CURL_TIMES=2 run -)"; status=$?
+assert_eq "no awk: exit status" 0 "$status"
+assert_eq "no awk: requests" 3 "$(requests)"
 
 # A retry that could not start inside the budget is not waited for.
 : > "$SLEEP_LOG"
