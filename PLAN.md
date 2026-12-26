@@ -31,7 +31,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: elecnix/cite@e790f27116e76c26aa8b4f6c6437c5bec6c5cc30  # v0.16.0
+      - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
 ```

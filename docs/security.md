@@ -195,7 +195,7 @@ jobs:
   diff:
     runs-on: ubuntu-latest
     steps:
-      - uses: elecnix/cite@e790f27116e76c26aa8b4f6c6437c5bec6c5cc30  # v0.16.0; diff capture mode; publishes nothing
+      - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3; diff capture mode; publishes nothing
         # no MODEL_API_KEY here — this job holds no secrets
 ```
 
@@ -219,7 +219,7 @@ jobs:
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: elecnix/cite@e790f27116e76c26aa8b4f6c6437c5bec6c5cc30  # v0.16.0
+      - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         # The pull request number is read from `github.event.workflow_run
