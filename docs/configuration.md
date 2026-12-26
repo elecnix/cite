@@ -606,7 +606,7 @@ still fail the step. A failed fetch is never treated as "no config".
 - No suppressions file in v1. A file that does not exist cannot rot; dismissals
   live in a ledger governed by the dispute protocol
   ([security.md](security.md#the-dispute-protocol)).
-- No action input for every operator setting. The happy path runs without any
-  input, and [`action.yml`](../action.yml) lists the ones there are. In the
+- No action input for every operator setting. The happy path sets one
+  input, the model key, and [`action.yml`](../action.yml) lists every input. In the
   action, a setting without an input takes its variable, except the output
   paths, which the action sets itself.

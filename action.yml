@@ -1,7 +1,7 @@
 # Cite — an open code reviewer for GitHub.
 #
-# The happy path needs no `with:` block and no `actions/checkout` OF THE PULL
-# REQUEST HEAD. This composite action downloads its own release binary — a
+# The happy path needs one input, the model key, and no `actions/checkout` OF
+# THE PULL REQUEST HEAD. This composite action downloads its own release binary — a
 # fixed artifact, not head-controlled code — and reviews the pull request
 # from the GitHub API. Nothing from the pull request head is ever executed
 # or built (§12 I1).

@@ -63,8 +63,8 @@ jobs:
     steps:
       - name: Review and publish
         uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
           # No input is needed for the event shape: the action takes the pull
           # request number from `github.event.workflow_run.pull_requests[0].number`
           # (authenticated event metadata, I2) and reads the head SHA from the

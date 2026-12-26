@@ -32,8 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
 ```
 
 What is deliberately absent:
@@ -43,7 +43,7 @@ What is deliberately absent:
   checkout step was measured at 649 s, 136 s, 40 s and 23 s across four consecutive runs, once
   longer than the 527-second review it was preparing for. Not checking out is also a security
   property, not only a speed one: see §12.
-- **No `with:` block.** Not one input on the happy path.
+- **No other input.** The model key is the only one on the happy path.
 - **No configuration file.** If a config file is needed for a first review, the tool is dead.
 - **No provider block.** The provider is inferred from which key is present.
 
