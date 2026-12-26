@@ -33,8 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
 ```
 
 GitHub takes the workflow definition from the default branch when a workflow
@@ -48,8 +48,8 @@ request number from the event payload, so this trigger needs the next release
 and skip the review silently under `pull_request_target`.
 
 Configuration is optional, and the workflow above is the whole of it. Cite
-reads the provider from whichever key is present, so a `with:` block can be
-omitted and `actions/checkout` is unnecessary. With `models: read` permission
+reads the provider from whichever key is present, so the key is the only input
+you need, and `actions/checkout` is unnecessary. With `models: read` permission
 and no key at all, Cite runs on GitHub's models endpoint with the ambient
 token, which is rate-limited and meant for the first review before you have
 decided anything ([examples/zero-secret.yml](examples/zero-secret.yml)).
@@ -95,9 +95,8 @@ those bytes, opt into the wire capture:
 ```yaml
       - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
         with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
           capture_wire: true
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
 ```
 
 That uploads a `cite-wire-<run id>-…` artifact, kept 7 days, with one masked

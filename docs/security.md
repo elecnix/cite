@@ -220,8 +220,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
         # The pull request number is read from `github.event.workflow_run
         # .pull_requests[0].number` — the event's authenticated metadata
         # (I2) — and the head SHA from the pull request itself, so the check

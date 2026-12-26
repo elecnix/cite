@@ -25,8 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650  # v0.16.3
-        env:
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        with:
+          model_api_key: ${{ secrets.MODEL_API_KEY }}
 
 # --- .github/cite.yml -------------------------------------------------------
 #
